@@ -550,20 +550,8 @@ function _hraRender(){
   if(lbl) lbl.textContent = d.period || '';
   if(!el) return;
 
-  // ── Payroll summary ──
-  let html = '<div class="hr-card">'
-    + '<div class="hr-card-title">Payroll summary</div>'
-    + '<div class="hra-sum-grid">'
-      + '<div class="hra-sum"><span class="hra-sum-val">'+d.headcount+'</span><span class="hra-sum-lbl">Employees</span></div>'
-      + '<div class="hra-sum"><span class="hra-sum-val">'+_hraPeso(d.totalDeductions)+'</span><span class="hra-sum-lbl">Deductions</span></div>'
-      + '<div class="hra-sum"><span class="hra-sum-val">'+_hraPeso(d.totalAdvances)+'</span><span class="hra-sum-lbl">Advances</span></div>'
-    + '</div>'
-    + '<div class="hra-total"><span>Total expected payroll</span><span>'+_hraPeso(d.totalPayroll)+'</span></div>'
-    + (d.flagged > 0
-        ? '<div class="hra-flag-note">⚠ '+d.flagged+' employee'+(d.flagged!==1?'s':'')
-          +' need attention (missing time-out or no daily rate set).</div>' : '')
-    + '<div class="hr-note">Estimate for '+d.startDate+' to '+d.endDate+', based on time records so far.</div>'
-    + '</div>';
+  // ── Payroll summary: money + the attendance behind it ──
+  let html = _hraSummaryCard(d);
 
   // ── Approval inbox (pending first, then recently decided) ──
   html += _hraRenderInbox();
@@ -684,3 +672,175 @@ function _hraRender(){
 
   el.innerHTML = html;
 }
+
+// ══════════════════════════════════════════════════════════════════
+// JUMP TO A CUTOFF
+// Previous/Next steps one cutoff at a time, so reaching a period six
+// months back took a dozen taps. This converts a chosen month + half
+// straight into the offset the backend already understands.
+// ══════════════════════════════════════════════════════════════════
+let _hraJumpHalf = 1;
+
+// How many semi-monthly cutoffs back (year, month 1-12, half 1|2) is
+// from the CURRENT cutoff. 0 = current, positive = that many back.
+// Mirrors hrCutoffRange() on the server, which walks back the same way.
+function _hraOffsetFor(year, month, half){
+  const today = new Date().toLocaleString('sv-SE', {timeZone:'Asia/Manila'}).slice(0,10);
+  const cy = +today.slice(0,4), cm = +today.slice(5,7);
+  const ch = (+today.slice(8,10)) <= 15 ? 1 : 2;
+  // Each month holds 2 cutoffs; count halves between the two points
+  const curIdx    = cy * 24 + (cm - 1) * 2 + (ch - 1);
+  const targetIdx = year * 24 + (month - 1) * 2 + (half - 1);
+  return targetIdx - curIdx;          // 0 or negative for past cutoffs
+}
+
+function toggleHraJump(){
+  const box = document.getElementById('hra-jump');
+  if(!box) return;
+  const showing = box.style.display !== 'none';
+  box.style.display = showing ? 'none' : 'block';
+  if(!showing) _hraBuildJump();
+}
+
+// Offer only months that could hold records: from this month back 24,
+// so the list stays short and nobody picks a period that cannot exist.
+function _hraBuildJump(){
+  const sel = document.getElementById('hra-jump-month');
+  if(!sel) return;
+  const MON = ['January','February','March','April','May','June',
+               'July','August','September','October','November','December'];
+  const today = new Date().toLocaleString('sv-SE', {timeZone:'Asia/Manila'}).slice(0,10);
+  let y = +today.slice(0,4), m = +today.slice(5,7);
+  // Month is zero-padded in the VALUE so it always matches a yyyy-MM slice of
+  // a date. Unpadded ("2026-9") silently fails to select for single-digit
+  // months, which blanks the dropdown.
+  const pad = function(n){ return ('0'+n).slice(-2); };
+  const opts = [];
+  for(let i = 0; i < 24; i++){
+    opts.push('<option value="'+y+'-'+pad(m)+'">'+MON[m-1]+' '+y+'</option>');
+    m--; if(m < 1){ m = 12; y--; }
+  }
+  sel.innerHTML = opts.join('');
+  // Preselect whatever cutoff is on screen
+  if(_hraData && _hraData.startDate){
+    sel.value = _hraData.startDate.slice(0,7);          // yyyy-MM
+    setHraHalf(+_hraData.startDate.slice(8,10) <= 15 ? 1 : 2);
+  } else {
+    setHraHalf(_hraJumpHalf);
+  }
+  _hraJumpHint();
+}
+
+function setHraHalf(h){
+  _hraJumpHalf = (h === 2) ? 2 : 1;
+  const b1 = document.getElementById('hra-half-1'), b2 = document.getElementById('hra-half-2');
+  if(b1) b1.classList.toggle('active', _hraJumpHalf === 1);
+  if(b2) b2.classList.toggle('active', _hraJumpHalf === 2);
+  _hraJumpHint();
+}
+
+function _hraJumpHint(){
+  const el = document.getElementById('hra-jump-hint');
+  const sel = document.getElementById('hra-jump-month');
+  if(!el || !sel || !sel.value) return;
+  const parts = sel.value.split('-');
+  const off = _hraOffsetFor(+parts[0], +parts[1], _hraJumpHalf);
+  el.textContent = off > 0
+    ? '⚠ That cutoff has not happened yet.'
+    : off === 0 ? 'That is the current cutoff.'
+    : off === -1 ? '1 cutoff back.' : Math.abs(off) + ' cutoffs back.';
+  el.className = 'hra-jump-hint' + (off > 0 ? ' warn' : '');
+}
+
+function hraJumpGo(){
+  const sel = document.getElementById('hra-jump-month');
+  if(!sel || !sel.value) return;
+  const parts = sel.value.split('-');
+  const off = _hraOffsetFor(+parts[0], +parts[1], _hraJumpHalf);
+  if(off > 0){ _hraJumpHint(); return; }      // refuse a future cutoff
+  _hraOffset = off;
+  _hraExpanded = {};
+  document.getElementById('hra-jump').style.display = 'none';
+  _hraLoad();
+}
+
+// ══════════════════════════════════════════════════════════════════
+// SUMMARY OF EVERYTHING RECORDED FOR THE CUTOFF
+// The card used to show three figures while the pay engine computed a
+// dozen. Totals are summed from the same per-employee rows shown below,
+// so the summary can never disagree with the detail.
+// ══════════════════════════════════════════════════════════════════
+function _hraTotals(emps){
+  const t = { gross:0, allowance:0, reimbursement:0, additionalPay:0,
+              totalDeduction:0, manualDeduction:0, cashAdvance:0, expected:0,
+              shortfall:0, daysWorked:0, fullDays:0, incompleteDays:0,
+              lateDays:0, lateMinutes:0, halfDays:0,
+              undertimeDays:0, undertimeMinutes:0, heldDays:0, voidedDays:0,
+              awaitingResponse:0, otHours:0 };
+  (emps||[]).forEach(function(e){
+    Object.keys(t).forEach(function(k){ t[k] += Number(e[k]) || 0; });
+  });
+  return t;
+}
+
+function _hraMoneyRow(label, amount, sign, cls){
+  if(!amount) return '';
+  return '<div class="hra-br-row '+(cls||'')+'"><span>'+label+'</span>'
+       + '<span>'+(sign||'')+' '+_hraPeso(amount)+'</span></div>';
+}
+
+function _hraSummaryCard(d){
+  const t = _hraTotals(d.employees);
+  const hrs = function(mins){
+    const h = Math.floor(mins/60), m = Math.round(mins%60);
+    return h ? (h+'h'+(m?' '+m+'m':'')) : (m+'m');
+  };
+  return '<div class="hr-card">'
+    + '<div class="hr-card-title">Payroll summary</div>'
+    + '<div class="hra-sum-grid">'
+      + '<div class="hra-sum"><span class="hra-sum-val">'+d.headcount+'</span><span class="hra-sum-lbl">Employees</span></div>'
+      + '<div class="hra-sum"><span class="hra-sum-val">'+t.daysWorked+'</span><span class="hra-sum-lbl">Days worked</span></div>'
+      + '<div class="hra-sum"><span class="hra-sum-val">'+_hraPeso(t.expected)+'</span><span class="hra-sum-lbl">Net payroll</span></div>'
+    + '</div>'
+
+    // ── Money: every line the engine computes, in payslip order ──
+    + '<div class="hra-br-title">Money</div>'
+    + '<div class="hra-breakdown">'
+      + _hraMoneyRow('Basic pay', t.gross, '', '')
+      + _hraMoneyRow('Allowances', t.allowance, '+', 'add')
+      + _hraMoneyRow('Reimbursements', t.reimbursement, '+', 'add')
+      + _hraMoneyRow('Additional pay', t.additionalPay, '+', 'add')
+      + _hraMoneyRow('Deductions (from time records)', t.totalDeduction, '−', 'ded')
+      + _hraMoneyRow('Manual deductions', t.manualDeduction, '−', 'ded')
+      + _hraMoneyRow('Cash advances', t.cashAdvance, '−', 'ded')
+      + '<div class="hra-br-row total"><span>Net payroll</span>'
+        + '<span>'+_hraPeso(t.expected)+'</span></div>'
+    + '</div>'
+    + (t.shortfall > 0
+        ? '<div class="hr-note warn">⚠ '+_hraPeso(t.shortfall)+' of deductions could not be '
+          + 'taken because they exceeded pay. That balance is NOT carried forward.</div>' : '')
+
+    // ── Attendance behind those numbers ──
+    + '<div class="hra-br-title">Attendance</div>'
+    + '<div class="hra-att-grid">'
+      + '<div class="hra-att"><span class="hra-att-val">'+t.fullDays+'</span><span class="hra-att-lbl">Full days</span></div>'
+      + '<div class="hra-att'+(t.lateDays?' warn':'')+'"><span class="hra-att-val">'+t.lateDays+'</span><span class="hra-att-lbl">Late'+(t.lateMinutes?' ('+hrs(t.lateMinutes)+')':'')+'</span></div>'
+      + '<div class="hra-att'+(t.halfDays?' warn':'')+'"><span class="hra-att-val">'+t.halfDays+'</span><span class="hra-att-lbl">Half days</span></div>'
+      + '<div class="hra-att'+(t.undertimeDays?' warn':'')+'"><span class="hra-att-val">'+t.undertimeDays+'</span><span class="hra-att-lbl">Undertime'+(t.undertimeMinutes?' ('+hrs(t.undertimeMinutes)+')':'')+'</span></div>'
+      + '<div class="hra-att'+(t.incompleteDays?' bad':'')+'"><span class="hra-att-val">'+t.incompleteDays+'</span><span class="hra-att-lbl">No time-out</span></div>'
+      + '<div class="hra-att"><span class="hra-att-val">'+_hraRound(t.otHours)+'</span><span class="hra-att-lbl">OT hours</span></div>'
+    + '</div>'
+    + ((t.heldDays || t.voidedDays)
+        ? '<div class="hra-br-row sub"><span>Held / voided days</span><span>'
+          + t.heldDays + ' held · ' + t.voidedDays + ' voided'
+          + (t.awaitingResponse ? ' · ' + t.awaitingResponse + ' awaiting reply' : '')
+          + '</span></div>' : '')
+
+    + (d.flagged > 0
+        ? '<div class="hra-flag-note">⚠ '+d.flagged+' employee'+(d.flagged!==1?'s':'')
+          +' need attention (missing time-out or no daily rate set).</div>' : '')
+    + '<div class="hr-note">Estimate for '+d.startDate+' to '+d.endDate+', based on time records so far.</div>'
+    + '</div>';
+}
+
+function _hraRound(n){ return Math.round((Number(n)||0)*10)/10; }

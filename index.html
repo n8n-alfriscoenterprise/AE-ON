@@ -1270,6 +1270,37 @@ input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(10,92,70,.10)}
 .hr-flag.half{background:#FDEDEC;color:#C0392B}
 /* ── HR DASHBOARD (admin) ── */
 .hra-sum-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+/* ── Jump to a cutoff ── */
+.hr-period-label{cursor:pointer;text-decoration:underline dotted #CE93D8 2px;text-underline-offset:4px}
+.hra-jump{padding:10px 12px 12px;background:#F6F1FA;border-top:1px solid #E1BEE7}
+.hra-jump-row{display:flex;gap:7px;align-items:stretch;flex-wrap:wrap}
+.hra-jump-sel{flex:1 1 130px;min-width:0;padding:8px 10px;border:1.5px solid #CE93D8;border-radius:9px;font-size:12.5px;background:#fff;color:#4A148C;font-weight:600;min-height:38px}
+.hra-jump-half{display:flex;border:1.5px solid #CE93D8;border-radius:9px;overflow:hidden;flex-shrink:0}
+.hra-half-btn{background:#fff;border:none;color:#6A1B9A;font-size:11.5px;font-weight:700;padding:0 11px;cursor:pointer;min-height:38px}
+.hra-half-btn.active{background:#6A1B9A;color:#fff}
+.hra-jump-go{background:#4A148C;color:#fff;border:none;border-radius:9px;padding:0 18px;font-size:12.5px;font-weight:700;cursor:pointer;min-height:38px;flex-shrink:0}
+.hra-jump-hint{font-size:10.5px;color:#6A1B9A;font-weight:600;margin-top:7px}
+.hra-jump-hint.warn{color:#A32D2D}
+/* ── Full breakdown ── */
+.hra-br-title{font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#8a949c;margin:13px 0 5px}
+.hra-breakdown{border:1px solid #eee;border-radius:9px;overflow:hidden}
+.hra-br-row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:8px 11px;font-size:12px;border-bottom:1px dashed #eee}
+.hra-br-row:last-child{border-bottom:none}
+.hra-br-row span:last-child{font-weight:700;white-space:nowrap}
+.hra-br-row.add span:last-child{color:#1B5E20}
+.hra-br-row.ded span:last-child{color:#C0392B}
+.hra-br-row.total{background:#4A148C;color:#fff;font-weight:800;font-size:13.5px;padding:11px}
+.hra-br-row.total span:last-child{color:#fff}
+.hra-br-row.sub{font-size:11px;color:#6b7a86;border:1px solid #eee;border-radius:9px;margin-top:7px}
+.hra-br-row.sub span:last-child{font-weight:600;color:#6b7a86}
+.hra-att-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.hra-att{background:#F7F8FA;border-radius:9px;padding:9px 6px;text-align:center}
+.hra-att-val{display:block;font-size:17px;font-weight:800;color:#4A148C;line-height:1.2}
+.hra-att-lbl{display:block;font-size:9.5px;color:#8a949c;font-weight:600;margin-top:2px;line-height:1.3}
+.hra-att.warn{background:#FFF3DC}
+.hra-att.warn .hra-att-val{color:#C07000}
+.hra-att.bad{background:#FCEBEB}
+.hra-att.bad .hra-att-val{color:#A32D2D}
 .hra-sum{text-align:center;border-radius:9px;padding:8px 4px;border:1px solid #e0e0e0;background:#FAFAFA}
 .hra-sum-val{display:block;font-size:14px;font-weight:800;color:#0D3349;line-height:1.2}
 .hra-sum-lbl{display:block;font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.3px;opacity:.7;margin-top:3px}
@@ -2284,8 +2315,20 @@ button,.tnav,.logout-btn{max-width:100%}
   <div class="hr-body">
     <div class="hr-period-bar">
       <button class="hr-per-btn" onclick="hraShiftPeriod(-1)">‹ Previous</button>
-      <div class="hr-period-label" id="hra-period-label">Loading…</div>
+      <div class="hr-period-label" id="hra-period-label" onclick="toggleHraJump()"
+           title="Tap to jump to another cutoff">Loading…</div>
       <button class="hr-per-btn" id="hra-next-btn" onclick="hraShiftPeriod(1)">Next ›</button>
+    </div>
+    <div class="hra-jump" id="hra-jump" style="display:none">
+      <div class="hra-jump-row">
+        <select class="hra-jump-sel" id="hra-jump-month"></select>
+        <div class="hra-jump-half">
+          <button class="hra-half-btn active" id="hra-half-1" onclick="setHraHalf(1)">1–15</button>
+          <button class="hra-half-btn" id="hra-half-2" onclick="setHraHalf(2)">16–end</button>
+        </div>
+        <button class="hra-jump-go" onclick="hraJumpGo()">Go</button>
+      </div>
+      <div class="hra-jump-hint" id="hra-jump-hint"></div>
     </div>
     <button class="hr-per-btn" style="width:100%;padding:9px" onclick="openOpHoursModal()">⚙ Operating Hours — basis for lateness &amp; undertime</button>
     <div id="hra-content"><div class="hr-loading">Loading payroll…</div></div>

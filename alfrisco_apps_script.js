@@ -414,12 +414,16 @@ function doPost(e) {
       // Net can go below zero when deductions exceed what was earned. Pay is
       // floored at zero, but the uncovered balance is reported rather than
       // silently dropped, so nobody thinks the debt was written off.
-      const rawNet = res.gross + allowance + rmb.total + addp.total
+      const ex = hrExtras(ss, hrExtraContext(ss, range), unameL, who.dailyRate, who.payType, cfg, res);
+      const rawNet = res.gross + allowance + rmb.total + addp.total + ex.holidayPay + ex.otPay
                    - res.totalDeduction - cashAdvance - ded.total;
       const expected  = Math.max(0, rawNet);
       const shortfall = rawNet < 0 ? -rawNet : 0;
 
       const live = ({
+        holidayPay: ex.holidayPay, otPay: ex.otPay, otMinutes: ex.otMinutes,
+        extraLines: ex.extraLines, otDays: ex.otDays,
+        unpaidMinutes: ex.unpaidMinutes, showUnpaid: ex.showUnpaid,
         period:      range.label,
         startDate:   range.startDate,
         endDate:     range.endDate,
@@ -1007,7 +1011,7 @@ function doPost(e) {
           const rows = [['Key','Value','Updated By']];
           const given = data.rules || {};
           for (const k in HR_PAY_DEFAULTS) {
-            if (k === 'smallRetailExempt') { rows.push([k, given[k] === 'YES' ? 'YES' : 'NO', by]); continue; }
+            if (typeof HR_PAY_DEFAULTS[k] === 'string') { rows.push([k, given[k] === 'YES' ? 'YES' : 'NO', by]); continue; }
             const n = Number(given[k]);
             if (!(n >= 0 && n <= 500)) return err('Each rate must be between 0 and 500 percent');
             rows.push([k, n, by]);
@@ -1046,6 +1050,70 @@ function doPost(e) {
         if (HR_HOLIDAY_TYPES.indexOf(data.type) < 0) return err('Pick the holiday type');
         sh.getRange(at || rows.length + 1, 1, 1, 4).setValues([[date, hrSheetText(name), data.type, by]]);
         return ok({ saved: date });
+      } finally { lock.releaseLock(); }
+    }
+
+    // ── DUTY DAYS: usual days off per person, plus single-date changes ──
+    if (data.action === 'getDuty') {
+      const who = String(data.employee||'').trim().toLowerCase();
+      if (!who) return err('Pick an employee');
+      return ok({ duty: hrDuty(ss, who) });
+    }
+
+    if (data.action === 'saveDaysOff' || data.action === 'setDutyDay') {
+      if (String(data.role||'').toLowerCase() !== 'admin') return err('Admin only');
+      const emp = String(data.employee||'').trim();
+      if (!emp) return err('Pick an employee');
+      const who = emp.toLowerCase();
+      const lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+      try {
+        const weekly = data.action === 'saveDaysOff';
+        const sh = weekly
+          ? getOrCreateSheet(ss, 'Days Off', ['Employee','From','Days Off','Updated By'])
+          : getOrCreateSheet(ss, 'Duty Days', ['Employee','Date','Duty','Updated By']);
+        // The weekly pattern starts with the running cutoff, so earlier
+        // cutoffs keep the days off they were worked under
+        const date = weekly ? hrCutoffRange(0).startDate : String(data.date||'').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return err('Pick a date');
+        if (!weekly && hrIsClosedDate(ss, date)) return err(HR_CLOSED_MSG);
+        const rows = sh.getDataRange().getValues();
+        let at = 0;
+        for (let i = 1; i < rows.length; i++) {
+          if (String(rows[i][0]).trim().toLowerCase() === who && hrDay(rows[i][1]) === date) { at = i + 1; break; }
+        }
+        let value;
+        if (weekly) {
+          const days = (data.days||[]).map(Number).filter(function(n){ return n >= 0 && n <= 6; });
+          if (days.length > 6) return err('At least one day must be a duty day');
+          value = 'd:' + days.sort().join(',');          // prefix keeps Sheets from reading a number
+        } else {
+          value = data.duty === 'OFF' || data.duty === 'DUTY' ? data.duty : '';
+          if (!value) { if (at) sh.deleteRow(at); return ok({ cleared: date }); }
+        }
+        sh.getRange(at || rows.length + 1, 1, 1, 4).setValues([[emp, date, value, String(data.by||'')]]);
+        return ok({ saved: date });
+      } finally { lock.releaseLock(); }
+    }
+
+    // ── OVERTIME APPROVAL, day by day ─────────────────────────────────
+    if (data.action === 'setOTApproval') {
+      if (String(data.role||'').toLowerCase() !== 'admin') return err('Admin only');
+      const emp = String(data.employee||'').trim(), date = String(data.date||'').trim();
+      if (!emp || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return err('Missing employee or date');
+      const lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+      try {
+        if (hrIsClosedDate(ss, date)) return err(HR_CLOSED_MSG);
+        const sh = getOrCreateSheet(ss, 'OT Approvals', ['Employee','Date','Approved By']);
+        const rows = sh.getDataRange().getValues();
+        let at = 0;
+        for (let i = 1; i < rows.length; i++) {
+          if (String(rows[i][0]).trim().toLowerCase() === emp.toLowerCase() && hrDay(rows[i][1]) === date) { at = i+1; break; }
+        }
+        if (data.approve && !at) sh.getRange(rows.length+1, 1, 1, 3).setValues([[emp, date, String(data.by||'')]]);
+        if (!data.approve && at) sh.deleteRow(at);
+        return ok({ date: date, approved: !!data.approve });
       } finally { lock.releaseLock(); }
     }
 
@@ -1246,6 +1314,7 @@ function doPost(e) {
       const addAll    = hrAdditionalPay(ss);
       const dedAll    = hrDeductions(ss);
       const closedAll = hrClosedCutoffs(ss);
+      const xctx      = hrExtraContext(ss, range);
       Object.keys(payMap).forEach(function(uL){
         const who = payMap[uL];
         const cfgWho = hrScheduleFor(ss, who, cfgAll, range.startDate);   // per-employee, per-cutoff
@@ -1257,7 +1326,8 @@ function doPost(e) {
         const rmbW   = hrReimburseForCutoff(rmbAll[uL], range, closedAll);
         const addW   = hrAddPayForCutoff(addAll[uL], range);
         const dedW   = hrDeductForCutoff(dedAll[uL], range);
-        const rawNetW = res.gross + allowW + rmbW.total + addW.total
+        const exW = hrExtras(ss, xctx, uL, who.dailyRate, who.payType, cfgWho, res);
+        const rawNetW = res.gross + allowW + rmbW.total + addW.total + exW.holidayPay + exW.otPay
                       - res.totalDeduction - adv - dedW.total;
         const expected  = Math.max(0, rawNetW);
         const shortfallW = rawNetW < 0 ? -rawNetW : 0;
@@ -1271,6 +1341,8 @@ function doPost(e) {
         totalAdvances   += adv;
         totalDeductions += res.totalDeduction;
         employees.push({
+          holidayPay: exW.holidayPay, otPay: exW.otPay, otMinutes: exW.otMinutes,
+          extraLines: exW.extraLines, otDays: exW.otDays, unpaidMinutes: exW.unpaidMinutes,
           username:   who.username,
           role:       who.role,
           payType:    who.payType,
@@ -5787,7 +5859,8 @@ function hrScheduleFor(ss, staffRec, fallback, cutoffStart) {
   if (named && pick(named)) return pick(named);
   const role = String((staffRec && staffRec.role) || '').toLowerCase();
   if (role.indexOf('retail') >= 0 && pick('retail')) return pick('retail');
-  if ((role.indexOf('driver') >= 0 || role.indexOf('staff') >= 0) && pick('warehouse/driver'))
+  if ((role.indexOf('driver') >= 0 || role.indexOf('warehouse') >= 0 || role.indexOf('staff') >= 0)
+      && pick('warehouse/driver'))
     return pick('warehouse/driver');
   // Global Operating Hours are versioned too, so an old cutoff keeps its own
   return historic['operating hours'] || fallback;
@@ -6057,7 +6130,8 @@ function hrFrozenSummary(ss, range, live) {
 const HR_HOLIDAY_TYPES = ['Regular','Special Non-Working','Special Working'];
 // Percent of the daily rate. Defaults follow the standard DOLE rates.
 const HR_PAY_DEFAULTS = { regWorked:200, regRest:260, regUnworked:100,
-  snwWorked:130, snwRest:150, swWorked:100, swRest:130, ordRest:130, smallRetailExempt:'NO' };
+  snwWorked:130, snwRest:150, swWorked:100, swRest:130, ordRest:130, otOrdinary:125, otPremium:130,
+  smallRetailExempt:'NO', showUnpaidToStaff:'NO' };
 // [date, name, type]  0 Regular · 1 Special Non-Working · 2 Special Working
 // 2026: Proclamation 1006 · 2027: Proclamation 1427. Eid dates are proclaimed
 // separately — add them on the calendar when announced.
@@ -6097,9 +6171,145 @@ function hrPayRules(ss) {
   const out = Object.assign({}, HR_PAY_DEFAULTS);
   const sh = ss.getSheetByName('Pay Rules');
   if (sh) sh.getDataRange().getValues().slice(1).forEach(function(r){
-    if (r[0] in out && r[1] !== '') out[r[0]] = r[0] === 'smallRetailExempt' ? String(r[1]) : Number(r[1]);
+    if (r[0] in out && r[1] !== '') out[r[0]] = typeof HR_PAY_DEFAULTS[r[0]] === 'string' ? String(r[1]) : Number(r[1]);
   });
   return out;
+}
+
+// { weekly:[{from, days}], dates:{ 'yyyy-MM-dd': 'OFF'|'DUTY' } }
+function hrDuty(ss, userLower) {
+  const mine = function(name){
+    const sh = ss.getSheetByName(name);
+    return !sh ? [] : sh.getDataRange().getValues().slice(1).filter(function(r){
+      return String(r[0]).trim().toLowerCase() === userLower; });
+  };
+  const weekly = mine('Days Off').map(function(r){
+    return { from: hrDay(r[1]), days: String(r[2]).replace('d:','').split(',').filter(String).map(Number) };
+  }).sort(function(a,b){ return a.from < b.from ? -1 : 1; });
+  const dates = {};
+  mine('Duty Days').forEach(function(r){ dates[hrDay(r[1])] = String(r[2]); });
+  return { weekly: weekly, dates: dates };
+}
+
+// ══ HOLIDAY, REST DAY AND OVERTIME PAY ══════════════════════════
+// Sits on top of hrComputeDays: that stays the ordinary 100% pay, and
+// this returns only the extra, so each can be checked on its own.
+const HR_OT_DAY_CAP = 120;      // paid minutes per day, after set time out
+const HR_OT_MINIMUM = 60;       // approved minutes a cutoff must reach
+
+function hrExtraContext(ss, range) {
+  const holidays = {};
+  hrHolidays(ss).forEach(function(h){ holidays[h.date] = h.type; });
+  const rows = function(name){
+    const sh = ss.getSheetByName(name);
+    return sh ? sh.getDataRange().getValues().slice(1) : [];
+  };
+  const approved = {};
+  rows('OT Approvals').forEach(function(r){
+    approved[String(r[0]).trim().toLowerCase() + '|' + hrDay(r[1])] = true; });
+  return { range: range, holidays: holidays, rules: hrPayRules(ss), approved: approved,
+    today: hrToday(),
+    att: hrGroupAttendance(ss, hrAddDays(range.startDate, -14), range.endDate),
+    leaves: rows('Leave Requests').filter(function(r){
+      return String(r[8]) === 'Approved' && String(r[3]) !== 'Unpaid Leave'; }) };
+}
+
+function hrExtras(ss, ctx, userLower, dailyRate, payType, cfg, res) {
+  const R = ctx.rules, byDay = ctx.att[userLower] || {}, duty = hrDuty(ss, userLower);
+  const exempt = R.smallRetailExempt === 'YES';
+  const hours = cfg.dutyHours || HR_STD_HOURS, hourly = dailyRate / hours;
+  const winEnd = cfg.officialStart + hours*3600;
+  const r2 = function(n){ return Math.round(n*100)/100; };
+  const isRest = function(d){
+    const one = duty.dates[d];
+    if (one) return one === 'OFF';
+    let off = [];
+    duty.weekly.forEach(function(w){ if (w.from <= d) off = w.days; });
+    return off.indexOf(new Date(d + 'T00:00:00Z').getUTCDay()) >= 0;
+  };
+  const typeOf = function(d){
+    const t = ctx.holidays[d] || '';
+    return (exempt && t === 'Regular') ? '' : t;
+  };
+  const rate = function(d){
+    const t = typeOf(d), rest = isRest(d);
+    if (t === 'Regular')             return rest ? R.regRest : R.regWorked;
+    if (t === 'Special Non-Working') return rest ? R.snwRest : R.snwWorked;
+    if (t === 'Special Working')     return rest ? R.swRest  : R.swWorked;
+    return rest ? R.ordRest : 100;
+  };
+  const name = function(d){
+    const t = typeOf(d);
+    const base = t ? (t === 'Regular' ? 'Regular holiday' : t + ' day') : '';
+    return isRest(d) ? (base ? base + ' on rest day' : 'Rest day') : base;
+  };
+
+  // Seconds worked after `from`, counted session by session so pauses don't pay
+  const toSec = function(t){ const p = String(t).split(':'); return p[0]*3600 + p[1]*60 + Number(p[2]||0); };
+  const after = function(rec, from, to){
+    let open = null, total = 0;
+    (rec.punches||[]).slice().sort(function(a,b){ return a.time < b.time ? -1 : 1; }).forEach(function(p){
+      if (p.act === 'IN') { if (open === null) open = toSec(p.time); }
+      else if (p.act === 'OUT' && open !== null) {
+        total += Math.max(0, Math.min(toSec(p.time), to) - Math.max(open, from));
+        open = null;
+      }
+    });
+    return total;
+  };
+
+  const lines = [], otDays = [];
+  let holidayPay = 0, unpaid = 0;
+  res.days.forEach(function(day){
+    const pct = rate(day.date);
+    if (day.pay > 0 && pct !== 100) {
+      const extra = r2(day.pay * (pct - 100) / 100);
+      holidayPay += extra;
+      lines.push({ date: day.date, label: name(day.date), pct: pct, amount: extra });
+    }
+    const rec = byDay[day.date];
+    if (!rec || day.adjustment) return;          // held or voided: nothing extra
+    const min = Math.floor(after(rec, cfg.officialEnd, 86400) / 60);
+    // Hourly pay stops at the duty window, which can end before the set time out
+    if (payType === 'hourly' && winEnd < cfg.officialEnd)
+      unpaid += Math.floor(after(rec, winEnd, cfg.officialEnd) / 60);
+    if (min < 1) return;
+    otDays.push({ date: day.date, minutes: min, eligible: Math.min(min, HR_OT_DAY_CAP),
+                  approved: !!ctx.approved[userLower + '|' + day.date] });
+  });
+
+  // Unworked regular holidays: paid if present (or on paid leave) the workday before
+  for (let d = ctx.range.startDate; d <= ctx.range.endDate && d < ctx.today; d = hrAddDays(d, 1)) {
+    if (typeOf(d) !== 'Regular' || byDay[d] || !(dailyRate > 0) || !R.regUnworked) continue;
+    let p = d, ok = false;
+    for (let i = 0; i < 14; i++) {
+      p = hrAddDays(p, -1);
+      if (isRest(p) || (ctx.holidays[p] && !byDay[p])) continue;
+      ok = !!byDay[p] || ctx.leaves.some(function(l){
+        return String(l[2]).trim().toLowerCase() === userLower && hrDay(l[4]) <= p && hrDay(l[5]) >= p; });
+      break;
+    }
+    const amt = ok ? r2(dailyRate * R.regUnworked / 100) : 0;
+    holidayPay += amt;
+    lines.push({ date: d, amount: amt, pct: ok ? R.regUnworked : 0,
+      label: ok ? 'Regular holiday, not worked' : 'Regular holiday not paid: absent the workday before' });
+  }
+  lines.sort(function(a,b){ return a.date < b.date ? -1 : 1; });
+
+  const approvedMin = otDays.reduce(function(a,o){ return a + (o.approved ? o.eligible : 0); }, 0);
+  const qualifies = approvedMin >= HR_OT_MINIMUM;
+  let otPay = 0, otMin = 0;
+  otDays.forEach(function(o){
+    o.paid = o.approved && qualifies ? o.eligible : 0;
+    const pct = rate(o.date);
+    const factor = (pct === 100 && !isRest(o.date)) ? R.otOrdinary : R.otPremium;
+    o.amount = r2(o.paid / 60 * hourly * pct / 100 * factor / 100);
+    otPay += o.amount; otMin += o.paid;
+    unpaid += o.minutes - o.paid;
+  });
+
+  return { holidayPay: r2(holidayPay), otPay: r2(otPay), otMinutes: otMin, extraLines: lines,
+    otDays: otDays, unpaidMinutes: unpaid, showUnpaid: R.showUnpaidToStaff === 'YES' };
 }
 
 function hrAdvanceForCutoff(list, range, closed) {

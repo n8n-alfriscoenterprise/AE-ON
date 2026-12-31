@@ -686,7 +686,7 @@ function _hraRender(){
               + _hraPeso(e.shortfall) + '. Pay is floored at zero — the balance is NOT '
               + 'carried forward automatically, so decide whether to recover it next cutoff.</div>'
             : '')
-        + (e.otHours > 0 ? '<div class="hr-note">'+e.otHours+'h beyond the '+d.stdHours+'-hour duty (not auto-paid).</div>' : '')
+        + _hraExtras(e, !!d.closed)
         + '<table class="hr-day-table" style="margin-top:8px"><thead><tr>'
           + '<th>Date</th><th>In</th><th>Out</th><th>Status</th><th class="r">Pay</th>'
         + '</tr></thead><tbody>';
@@ -819,7 +819,7 @@ function hraJumpGo(){
 // so the summary can never disagree with the detail.
 // ══════════════════════════════════════════════════════════════════
 function _hraTotals(emps){
-  const t = { gross:0, allowance:0, reimbursement:0, additionalPay:0,
+  const t = { holidayPay:0, otPay:0, unpaidMinutes:0, gross:0, allowance:0, reimbursement:0, additionalPay:0,
               totalDeduction:0, manualDeduction:0, cashAdvance:0, expected:0,
               shortfall:0, daysWorked:0, fullDays:0, incompleteDays:0,
               lateDays:0, lateMinutes:0, halfDays:0,
@@ -855,6 +855,8 @@ function _hraSummaryCard(d){
     + '<div class="hra-br-title">Money</div>'
     + '<div class="hra-breakdown">'
       + _hraMoneyRow('Basic pay', t.gross, '', '')
+      + _hraMoneyRow('Holiday & rest day pay', t.holidayPay, '+', 'add')
+      + _hraMoneyRow('Overtime', t.otPay, '+', 'add')
       + _hraMoneyRow('Allowances', t.allowance, '+', 'add')
       + _hraMoneyRow('Reimbursements', t.reimbursement, '+', 'add')
       + _hraMoneyRow('Additional pay', t.additionalPay, '+', 'add')
@@ -867,6 +869,9 @@ function _hraSummaryCard(d){
     + (t.shortfall > 0
         ? '<div class="hr-note warn">⚠ '+_hraPeso(t.shortfall)+' of deductions could not be '
           + 'taken because they exceeded pay. That balance is NOT carried forward.</div>' : '')
+
+    + (t.unpaidMinutes > 0 ? '<div class="hr-note warn">Extra time NOT paid this cutoff: <strong>'
+        + _hrMins(t.unpaidMinutes)+'</strong>. Open each person to see it.</div>' : '')
 
     // ── Attendance behind those numbers ──
     + '<div class="hra-br-title">Attendance</div>'
@@ -889,6 +894,39 @@ function _hraSummaryCard(d){
           +' need attention (missing time-out or no daily rate set).</div>' : '')
     + _hraCloseBlock(d)
     + '</div>';
+}
+
+// Holiday lines, then overtime day by day with its approval switch
+function _hraExtras(e, closed){
+  const nice = x => (typeof phDate==='function' ? phDate(x) : x);
+  const who = e.username.replace(/'/g,"\\'");
+  let html = (e.extraLines||[]).map(function(x){
+    return '<div class="hra-detail-line'+(x.amount?' add':'')+'"><span>'+_hraEsc(x.label)
+      + (x.pct?' '+x.pct+'%':'')+' <span class="hra-ap-date">'+nice(x.date)+'</span></span><span>'
+      + (x.amount<0?'− ':'+ ')+_hraPeso(Math.abs(x.amount))+'</span></div>';
+  }).join('');
+  if((e.otDays||[]).length){
+    html += '<div class="hra-br-title">Time after set time out</div>'
+      + e.otDays.map(function(o){
+          const note = o.paid ? 'paid '+_hrMins(o.paid)
+                     : o.approved ? 'approved, under 1 hour' : 'not approved';
+          return '<div class="hra-ot"><span>'+nice(o.date)+' · '+_hrMins(o.minutes)
+            + '<br><small>'+note+(o.amount?' · '+_hraPeso(o.amount):'')+'</small></span>'
+            + (closed ? '' : '<button class="hra-ot-btn'+(o.approved?' on':'')+'" onclick="approveOT(\''+who+'\',\''
+                + o.date+'\','+(!o.approved)+')">'+(o.approved?'✓ Approved':'Approve')+'</button>')
+            + '</div>';
+        }).join('');
+  }
+  if(e.unpaidMinutes > 0)
+    html += '<div class="hr-note warn">Extra time not paid: <strong>'+_hrMins(e.unpaidMinutes)+'</strong></div>';
+  return html;
+}
+async function approveOT(employee, date, approve){
+  try{
+    const r = await api({ action:'setOTApproval', employee:employee, date:date, approve:approve,
+      role:currentUser.role, by:currentUser.username });
+    if(r.status==='ok') await _hraLoad(); else alert('Error: '+(r.msg||'Could not save'));
+  }catch(e){ alert('Network error: '+e.message); }
 }
 
 // Close a finished cutoff into saved payslips, or reopen one

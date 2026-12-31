@@ -1425,6 +1425,16 @@ input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(10,92,70,.10)}
 .cal-day.reg,.cal-key.reg{background:#C62828;border-color:#C62828;color:#fff;font-weight:800}
 .cal-day.snw,.cal-key.snw{background:#FFCDD2;border-color:#C62828;color:#8E0000;font-weight:800}
 .cal-day.sw,.cal-key.sw{background:#fff;border:1.5px dashed #C62828;color:#C62828;font-weight:800}
+.cal-day.off{background:#CFD8DC;border-color:#90A4AE;color:#37474F}
+.cal-day.off.reg{background:#C62828;border-color:#37474F;color:#fff}
+.cal-day.off.snw{background:#FFCDD2;border-color:#37474F;color:#8E0000}
+.cal-day small{display:block;font-size:8px;font-weight:800;line-height:1}
+.cal-day.changed{position:relative}
+.cal-day.changed::after{content:'';position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:#1F4E78}
+.cal-key.off{background:#CFD8DC;border-color:#90A4AE}
+.cal-who{width:100%;margin-bottom:8px}
+.cal-wks{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.cal-wks label{display:flex;align-items:center;gap:5px;font-size:12px;min-height:36px}
 .cal-day.today{box-shadow:0 0 0 2px #4A148C}
 .cal-day.picked{outline:3px solid #1F4E78}
 .cal-legend{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:10.5px;color:#56505E;margin:10px 0}
@@ -1438,6 +1448,10 @@ input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(10,92,70,.10)}
 .cal-rates summary{cursor:pointer;font-weight:700;color:#4A148C;padding:8px 0}
 .cal-rate{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0;border-bottom:1px dashed #eee}
 .cal-rate input[type=number]{width:72px;min-height:36px;text-align:right;border:1.5px solid #d0d7dd;border-radius:7px;padding:4px 6px}
+.hra-ot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px dashed #eee;font-size:12px}
+.hra-ot small{color:#6b7a86}
+.hra-ot-btn{min-height:38px;padding:0 14px;border:1.5px solid #CE93D8;border-radius:9px;background:#fff;color:#4A148C;font-size:12px;font-weight:700;cursor:pointer}
+.hra-ot-btn.on{background:#0A5C46;border-color:#0A5C46;color:#fff}
 .hr-closed{background:#E6F4EF;border:1.5px solid #9FD3BE;color:#0A5C46;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.5;margin:10px 0}
 .hra-close-btn{width:100%;padding:12px;margin-top:8px;background:#4A148C;color:#fff;border:none;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer}
 .hra-close-btn.reopen{background:#fff;color:#8A3B00;border:1.5px solid #F0A96D}

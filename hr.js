@@ -93,6 +93,11 @@ function _hrPeso(n){
   return '₱' + Number(n||0).toLocaleString('en-PH',{minimumFractionDigits:2, maximumFractionDigits:2});
 }
 
+function _hrMins(m){
+  const h = Math.floor(m/60), r = Math.round(m%60);
+  return h ? h+'h'+(r?' '+r+'m':'') : r+'m';
+}
+
 function _hrTime12(t){
   if(!t) return '—';
   const p = t.split(':'); let h = parseInt(p[0],10); const m = p[1];
@@ -175,6 +180,15 @@ function _hrRender(d){
           + '<div class="hr-pay-row"><span>Basic ('+d.daysWorked+' day'+(d.daysWorked!==1?'s':'')+' × rate)</span><span>'+_hrPeso(d.gross)+'</span></div>')
       + (d.allowance > 0
           ? '<div class="hr-pay-row add"><span>Allowance ('+d.daysWorked+' × '+_hrPeso(d.allowanceRate)+')</span><span>+ '+_hrPeso(d.allowance)+'</span></div>' : '')
+      + (d.extraLines||[]).map(function(x){
+          return '<div class="hr-pay-row'+(x.amount?' add':'')+'"><span>'+_hrEsc(x.label)
+            + (x.pct?' '+x.pct+'%':'')+' <span style="font-size:10px;color:#6b7a86;font-weight:600">'
+            + (typeof phDate==='function'?phDate(x.date):x.date)+'</span></span><span>'
+            + (x.amount<0?'− ':'+ ')+_hrPeso(Math.abs(x.amount))+'</span></div>'; }).join('')
+      + (d.otPay > 0 ? '<div class="hr-pay-row add"><span>Overtime ('+_hrMins(d.otMinutes)+')</span><span>+ '
+          + _hrPeso(d.otPay)+'</span></div>' : '')
+      + (d.unpaidMinutes > 0 && (d.showUnpaid || currentUser.role==='admin')
+          ? '<div class="hr-pay-row"><span>Extra time not paid</span><span>'+_hrMins(d.unpaidMinutes)+'</span></div>' : '')
       + ((d.reimbursementItems && d.reimbursementItems.length)
           ? _hrItemRows(d.reimbursementItems, 'Reimbursement', '+')
           : (d.reimbursement > 0
@@ -661,6 +675,8 @@ async function submitLeaveRequest(){
 let _cal = null;                 // { holidays, rules, defaults, presetYears }
 let _calMonth = '';              // yyyy-MM on screen
 let _calPick = '';               // date being edited
+let _calWho  = '';               // employee whose duty days are shown ('' = holidays)
+let _calDuty = null;             // { weekly, dates } for _calWho
 const CAL_CLASS = { 'Regular':'reg', 'Special Non-Working':'snw', 'Special Working':'sw' };
 const CAL_MONTHS = ['January','February','March','April','May','June','July','August',
   'September','October','November','December'];
@@ -668,13 +684,14 @@ const CAL_RATES = [
   ['regWorked','Regular holiday, worked'], ['regRest','Regular holiday on rest day, worked'],
   ['regUnworked','Regular holiday, not worked'], ['snwWorked','Special non-working, worked'],
   ['snwRest','Special non-working on rest day'], ['swWorked','Special working, worked'],
-  ['swRest','Special working on rest day'], ['ordRest','Ordinary rest day, worked']];
+  ['swRest','Special working on rest day'], ['ordRest','Ordinary rest day, worked'],
+  ['otOrdinary','Overtime, ordinary day'], ['otPremium','Overtime on holiday or rest day']];
 
 function _calAdmin(){ return !!currentUser && currentUser.role === 'admin'; }
 
 async function openCalendar(){
   _calMonth = new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Manila'}).slice(0,7);
-  _calPick = ''; _cal = null;
+  _calPick = ''; _cal = null; _calWho = ''; _calDuty = null;
   document.getElementById('cal-body').innerHTML = '<div class="hr-loading">Loading calendar…</div>';
   document.getElementById('cal-modal').style.display = 'flex';
   await _calLoad();
@@ -685,7 +702,12 @@ async function _calLoad(){
   try{
     const r = await api({ action:'getCalendar' });
     if(r.status !== 'ok') throw new Error(r.msg || 'Could not load');
-    _cal = r; _calRender();
+    _cal = r;
+    if(_calWho){
+      const dr = await api({ action:'getDuty', employee:_calWho });
+      if(dr.status === 'ok') _calDuty = dr.duty;
+    }
+    _calRender();
   }catch(e){
     document.getElementById('cal-body').innerHTML =
       '<div class="hr-empty">Could not load the calendar: '+_hrEsc(e.message)+'</div>';
@@ -697,8 +719,44 @@ function calShift(n){
   _calMonth = new Date(Date.UTC(y, m, 1)).toISOString().slice(0,7);
   _calPick = ''; _calRender();
 }
+function _calWeeklyOff(date){
+  let days = [];
+  (_calDuty ? _calDuty.weekly : []).forEach(function(w){ if(w.from <= date) days = w.days; });
+  return days.indexOf(new Date(date+'T00:00:00Z').getUTCDay()) >= 0;
+}
+function _calIsOff(date){
+  const one = _calDuty && _calDuty.dates[date];
+  return one ? one === 'OFF' : _calWeeklyOff(date);
+}
+
+async function calWho(name){
+  _calWho = name; _calPick = ''; _calDuty = null;
+  if(name){
+    try{
+      const r = await api({ action:'getDuty', employee:name });
+      if(r.status !== 'ok') throw new Error(r.msg || 'Could not load');
+      if(_calWho !== name) return;            // a newer pick is loading
+      _calDuty = r.duty;
+    }catch(e){ showToast('Could not load duty days','error'); _calWho = ''; }
+  }
+  _calRender();
+}
+// One tap flips a date between duty and day off for the chosen person
+function calToggle(date){
+  const off = !_calIsOff(date);
+  const duty = off === _calWeeklyOff(date) ? '' : (off ? 'OFF' : 'DUTY');
+  _calSend({ action:'setDutyDay', employee:_calWho, date:date, duty:duty },
+    off ? 'Day off set' : 'Duty day set');
+}
+function calSaveDaysOff(){
+  const days = Array.from(document.querySelectorAll('.cal-wk:checked')).map(function(x){ return Number(x.value); });
+  if(days.length > 6){ showToast('Leave at least one duty day','warning'); return; }
+  _calSend({ action:'saveDaysOff', employee:_calWho, days:days }, 'Days off saved ✓');
+}
+
 function calPick(date){
   if(!_calAdmin()) return;
+  if(_calWho){ if(_calDuty) calToggle(date); return; }
   _calPick = date; _calRender();
   const f = document.getElementById('cal-form');
   if(f) f.scrollIntoView({block:'nearest'});
@@ -715,30 +773,54 @@ function _calRender(){
   let html = '<div class="cal-nav"><button class="hr-per-btn" onclick="calShift(-1)">‹</button>'
     + '<strong>'+CAL_MONTHS[m-1]+' '+y+'</strong>'
     + '<button class="hr-per-btn" onclick="calShift(1)">›</button></div>'
+    + _calWhoHtml()
     + '<div class="cal-grid">'
     + ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(function(d){ return '<div class="cal-dow">'+d+'</div>'; }).join('');
   for(let i=0;i<first;i++) html += '<div></div>';
   for(let d=1; d<=days; d++){
     const date = _calMonth + '-' + ('0'+d).slice(-2);
     const h = map[date];
+    const off = !!_calDuty && _calIsOff(date);
     html += '<button class="cal-day'+(h?' '+(CAL_CLASS[h.type]||'reg'):'')+(date===today?' today':'')
-      + (date===_calPick?' picked':'')+'"'+(h?' title="'+_hrEsc(h.name+' · '+h.type)+'"':'')
-      + ' onclick="calPick(\''+date+'\')">'+d+'</button>';
+      + (date===_calPick?' picked':'')+(off?' off':'')+(_calDuty&&_calDuty.dates[date]?' changed':'')+'"'+(h?' title="'+_hrEsc(h.name+' · '+h.type)+'"':'')
+      + ' onclick="calPick(\''+date+'\')">'+d+(off?'<small>OFF</small>':'')+'</button>';
   }
   html += '</div><div class="cal-legend"><span class="cal-key reg"></span>Regular'
-    + '<span class="cal-key snw"></span>Special non-working<span class="cal-key sw"></span>Special working</div>';
+    + '<span class="cal-key snw"></span>Special non-working<span class="cal-key sw"></span>Special working'
+    + (_calWho ? '<span class="cal-key off"></span>Day off · dot = changed date' : '')+'</div>';
 
   const inMonth = _cal.holidays.filter(function(h){ return h.date.slice(0,7) === _calMonth; });
   html += inMonth.length
     ? inMonth.map(function(h){
-        return '<div class="cal-item" onclick="calPick(\''+h.date+'\')"><strong>'+(+h.date.slice(8))+'</strong>'
+        return '<div class="cal-item"'+(_calWho?'':' onclick="calPick(\''+h.date+'\')"')+'><strong>'+(+h.date.slice(8))+'</strong>'
           + '<span>'+_hrEsc(h.name)+'<br><small>'+_hrEsc(h.type)+'</small></span></div>';
       }).join('')
     : '<div class="hr-note">No holidays recorded this month.</div>';
 
-  if(_calAdmin()) html += _calAdminHtml(map, String(y));
-  html += '<div class="hr-note">Holidays are recorded here but <strong>not yet added to pay</strong>.</div>';
+  if(_calAdmin()) html += _calWho ? _calDaysOffHtml() : _calAdminHtml(map, String(y));
+  html += '<div class="hr-note">Pay follows these holidays and days off in any cutoff that is not closed.</div>';
   document.getElementById('cal-body').innerHTML = html;
+}
+
+function _calWhoHtml(){
+  if(!_calAdmin()) return '';
+  const names = (typeof staff !== 'undefined' ? staff : []).map(function(x){ return x.username; }).sort();
+  return '<select class="epm-select cal-who" onchange="calWho(this.value)">'
+    + '<option value="">Holidays and pay rates</option>'
+    + names.map(function(n){
+        return '<option value="'+_hrEsc(n)+'"'+(n===_calWho?' selected':'')+'>Duty days: '+_hrEsc(n)+'</option>'; }).join('')
+    + '</select>';
+}
+function _calDaysOffHtml(){
+  if(!_calDuty) return '';
+  const now = _calDuty.weekly.length ? _calDuty.weekly[_calDuty.weekly.length-1].days : [];
+  return '<div class="cal-form"><strong>'+_hrEsc(_calWho)+'’s usual days off</strong><div class="cal-wks">'
+    + ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(function(d,i){
+        return '<label><input type="checkbox" class="cal-wk" value="'+i+'"'
+          + (now.indexOf(i)>=0?' checked':'')+'>'+d+'</label>'; }).join('')
+    + '</div><button class="epm-save" onclick="calSaveDaysOff()">💾 Save days off</button>'
+    + '<div class="hr-note">Applies from the start of the current cutoff. '
+    + 'To change just one date, tap it on the calendar.</div></div>';
 }
 
 function _calAdminHtml(map, year){
@@ -768,6 +850,8 @@ function _calAdminHtml(map, year){
     + '<label class="cal-rate"><span>Small retail exemption (under 10 workers).<br>'
       + '<small>Leave off unless your accountant says you qualify.</small></span>'
       + '<input type="checkbox" id="rate-exempt"'+(_cal.rules.smallRetailExempt==='YES'?' checked':'')+'></label>'
+    + '<label class="cal-rate"><span>Show staff their unpaid extra time</span>'
+      + '<input type="checkbox" id="rate-unpaid"'+(_cal.rules.showUnpaidToStaff==='YES'?' checked':'')+'></label>'
     + '<button class="cal-preset" onclick="calSaveRates()">💾 Save pay rates</button></details>';
   return html;
 }
@@ -795,7 +879,8 @@ function calPreset(year){
     function(r){ return r.added ? r.added+' holidays added ✓' : 'Already all there'; });
 }
 function calSaveRates(){
-  const rules = { smallRetailExempt: document.getElementById('rate-exempt').checked ? 'YES' : 'NO' };
+  const rules = { smallRetailExempt: document.getElementById('rate-exempt').checked ? 'YES' : 'NO',
+                  showUnpaidToStaff: document.getElementById('rate-unpaid').checked ? 'YES' : 'NO' };
   let low = [];
   CAL_RATES.forEach(function(r){
     const raw = document.getElementById('rate-'+r[0]).value;

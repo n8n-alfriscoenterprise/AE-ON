@@ -260,6 +260,13 @@ function renderLoadList(){
     body.innerHTML=html; _llUpdateFooter(active, agg); return;
   }
 
+  // Route planning: only for a real van (not All / Unassigned) and only admin
+  if(currentUser && currentUser.role==='admin'
+     && active && active!==LL_ALL && active!==LL_UNASSIGNED){
+    html+='<button class="ll-route-btn" onclick="openRoutePlanner(\''+_llEsc(active)+'\')">'
+      +'🗺 Plan route for '+_llVehLabel(active)+'</button>';
+  }
+
   html+='<div class="ll-list">';
   _llGroupByLocation(viewItems).forEach(function(locGrp){
   html+='<div class="ll-loc-head'+(locGrp.location===LL_NOLOC?' ll-loc-nolo':'')+'">'
@@ -516,3 +523,135 @@ function _llFmtDate(s){
   return s;
 }
 function _llEsc(s){ return String(s).replace(/'/g, "\\'"); }
+
+// ══════════════════════════════════════════════════════════════════
+// ADMIN: PLAN THE ROUTE
+// Turns the active van's load list into an ordered list of client stops.
+// Reordering is by ▲▼ first — buttons always work, one-handed, with
+// gloves on. Drag is layered on top of this, never instead of it.
+// ══════════════════════════════════════════════════════════════════
+let _rpStops   = [];     // working copy; only written on Save
+let _rpVehicle = '';
+let _rpDate    = '';
+let _rpDirty   = false;
+
+async function openRoutePlanner(vehicle){
+  _rpVehicle = vehicle;
+  _rpDate    = _llDate;
+  _rpStops   = [];
+  _rpDirty   = false;
+  document.getElementById('rp-veh').textContent = _llVehLabel(vehicle);
+  document.getElementById('rp-date').textContent =
+    (typeof phDate==='function' ? phDate(_rpDate) : _rpDate);
+  document.getElementById('rp-err').textContent = '';
+  document.getElementById('rp-body').innerHTML =
+    '<div class="rp-hint">Loading stops…</div>';
+  document.getElementById('route-modal').style.display = 'flex';
+  try{
+    const r = await api({ action:'getRoutePlan', date:_rpDate, vehicle:vehicle,
+      role: currentUser.role, by: currentUser.username });
+    if(r.status!=='ok'){
+      document.getElementById('rp-body').innerHTML = '';
+      document.getElementById('rp-err').textContent = r.msg || 'Could not load stops.';
+      return;
+    }
+    _rpStops = r.stops || [];
+    _rpRender(r);
+  }catch(e){
+    document.getElementById('rp-body').innerHTML = '';
+    document.getElementById('rp-err').textContent = 'Network error: '+e.message;
+  }
+}
+
+function closeRoutePlanner(){
+  if(_rpDirty && !confirm('Close without saving? Your new order will be lost.')) return;
+  document.getElementById('route-modal').style.display = 'none';
+  _rpStops = []; _rpDirty = false;
+}
+
+function _rpRender(meta){
+  const body = document.getElementById('rp-body');
+  if(!_rpStops.length){
+    body.innerHTML = '<div class="rp-hint">No clients on this van for '
+      + (typeof phDate==='function' ? phDate(_rpDate) : _rpDate) + '.</div>';
+    document.getElementById('rp-save').style.display = 'none';
+    return;
+  }
+  document.getElementById('rp-save').style.display = 'block';
+  const done = _rpStops.filter(function(s){ return s.status==='Delivered'; }).length;
+  document.getElementById('rp-count').textContent =
+    _rpStops.length + ' stop' + (_rpStops.length!==1?'s':'')
+    + ' · ' + _rpStops.reduce(function(a,s){ return a+s.bags; },0) + ' bags'
+    + (done ? ' · ' + done + ' delivered' : '');
+
+  body.innerHTML = _rpStops.map(function(s, i){
+    const tags = (s.isNew ? '<span class="rp-tag new">NEW</span>' : '')
+               + (s.offLoadList ? '<span class="rp-tag off">NOT ON LOAD LIST</span>' : '')
+               + (s.status==='Delivered' ? '<span class="rp-tag done">DELIVERED</span>' : '');
+    const meta2 = [s.area, s.bags + ' bags',
+                   s.invoices.length + ' invoice' + (s.invoices.length!==1?'s':'')]
+                  .filter(Boolean).join(' · ');
+    return '<div class="rp-stop'+(s.status==='Delivered'?' is-done':'')+'" data-i="'+i+'">'
+      + '<div class="rp-seq">'+(i+1)+'</div>'
+      + '<div class="rp-main">'
+        + '<div class="rp-dealer">'+_rpEsc(s.dealer)+tags+'</div>'
+        + '<div class="rp-meta">'+_rpEsc(meta2)+'</div>'
+      + '</div>'
+      + '<div class="rp-moves">'
+        + '<button class="rp-mv" onclick="rpMove('+i+',-1)"'+(i===0?' disabled':'')+' title="Move up">▲</button>'
+        + '<button class="rp-mv" onclick="rpMove('+i+',1)"'+(i===_rpStops.length-1?' disabled':'')+' title="Move down">▼</button>'
+      + '</div>'
+    + '</div>';
+  }).join('');
+}
+
+function rpMove(i, dir){
+  const j = i + dir;
+  if(j < 0 || j >= _rpStops.length) return;
+  const tmp = _rpStops[i]; _rpStops[i] = _rpStops[j]; _rpStops[j] = tmp;
+  _rpDirty = true;
+  _rpRender();
+  // Keep the moved row under the thumb after the list redraws
+  const el = document.querySelector('.rp-stop[data-i="'+j+'"]');
+  if(el && el.scrollIntoView) el.scrollIntoView({block:'nearest'});
+}
+
+// Default order = the order the backend gave us before any manual arrangement:
+// alphabetical by area then dealer, so a fresh plan is at least geographically
+// grouped rather than random.
+function rpResetOrder(){
+  if(!confirm('Reset to the default order? Your arrangement will be discarded.')) return;
+  _rpStops.sort(function(a,b){
+    const ar=(a.area||'zzz').toLowerCase(), br=(b.area||'zzz').toLowerCase();
+    if(ar!==br) return ar.localeCompare(br);
+    return a.dealer.localeCompare(b.dealer);
+  });
+  _rpDirty = true;
+  _rpRender();
+}
+
+async function saveRoutePlan(){
+  const err = document.getElementById('rp-err');
+  const btn = document.getElementById('rp-save');
+  err.textContent = '';
+  if(!_rpStops.length) return;
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try{
+    const r = await api({ action:'saveRoutePlan', date:_rpDate, vehicle:_rpVehicle,
+      dealers: _rpStops.map(function(s){ return s.dealer; }),
+      role: currentUser.role, by: currentUser.username });
+    if(r.status==='ok'){
+      _rpDirty = false;
+      showToast('Route saved — '+r.saved+' stop'+(r.saved!==1?'s':'')
+        +' for '+_llVehLabel(_rpVehicle), 'success', 4000);
+      document.getElementById('route-modal').style.display = 'none';
+    } else err.textContent = r.msg || 'Could not save.';
+  }catch(e){ err.textContent = 'Network error: '+e.message; }
+  btn.disabled = false; btn.textContent = '💾 Save route';
+}
+
+function _rpEsc(s){
+  return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}

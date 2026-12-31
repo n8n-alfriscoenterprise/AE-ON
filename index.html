@@ -1181,6 +1181,33 @@ input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(10,92,70,.10)}
 .ll-stat{background:white;border-radius:10px;padding:10px 4px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.06)}
 .ll-stat-val{font-size:18px;font-weight:800;color:#0A5C46}
 .ll-stat-lbl{font-size:9px;color:#888;margin-top:2px;text-transform:uppercase;letter-spacing:.3px}
+/* ── Route planner ── */
+.ll-route-btn{width:100%;padding:11px;margin:4px 0 10px;background:#fff;color:#1F4E78;
+  border:1.5px solid #AEC6DC;border-radius:10px;font-size:12.5px;font-weight:700;cursor:pointer;min-height:38px}
+.rp-count{font-size:11.5px;font-weight:700;color:#1F4E78;margin-top:4px}
+.rp-howto{font-size:10.5px;color:#8a949c;margin:4px 0 8px;line-height:1.45}
+.rp-body{max-height:50vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.rp-hint{font-size:11.5px;color:#8a949c;padding:14px 2px;text-align:center}
+.rp-stop{display:flex;align-items:center;gap:9px;background:#fff;border:1.5px solid #e4e8ec;
+  border-radius:10px;padding:9px 10px;margin-bottom:7px}
+.rp-stop.is-done{opacity:.62;background:#F5F7F6}
+.rp-seq{flex-shrink:0;width:27px;height:27px;border-radius:50%;background:#1F4E78;color:#fff;
+  font-size:12.5px;font-weight:800;display:flex;align-items:center;justify-content:center}
+.rp-stop.is-done .rp-seq{background:#0A5C46}
+.rp-main{flex:1;min-width:0}
+.rp-dealer{font-size:12.5px;font-weight:700;color:#222;line-height:1.35}
+.rp-meta{font-size:10.5px;color:#7b8794;margin-top:2px}
+.rp-tag{display:inline-block;margin-left:5px;font-size:8.5px;font-weight:800;padding:1px 5px;
+  border-radius:8px;vertical-align:middle;white-space:nowrap}
+.rp-tag.new{background:#E3F0FB;color:#1A6EBD}
+.rp-tag.off{background:#FCEBEB;color:#A32D2D}
+.rp-tag.done{background:#E6F4EF;color:#0A5C46}
+.rp-moves{display:flex;flex-direction:column;gap:3px;flex-shrink:0}
+.rp-mv{width:38px;height:28px;border:1.5px solid #CBD5DD;background:#fff;color:#1F4E78;
+  border-radius:7px;font-size:12px;font-weight:800;cursor:pointer;line-height:1;padding:0}
+.rp-mv:disabled{opacity:.3;cursor:default}
+.rp-reset-btn{background:#fff;color:#7b8794;border:1.5px solid #CBD5DD;border-radius:9px;
+  font-size:11.5px;font-weight:700;cursor:pointer;padding:0 12px;min-height:40px}
 /* Pull-location bands — warehouse first, then retail, untagged last */
 .ll-loc-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
   margin:16px 0 2px;padding:8px 10px;border-radius:9px;background:#0A5C46;color:#fff}
@@ -1386,6 +1413,37 @@ input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(10,92,70,.10)}
 .hra-carry{display:inline-block;margin-left:5px;font-size:9.5px;font-weight:700;
   background:#FFF3DC;color:#C07000;padding:1px 6px;border-radius:9px;white-space:nowrap}
 .hra-carry.stale{background:#FCEBEB;color:#A32D2D}
+.hr-recv-btn{width:100%;padding:13px;background:#0A5C46;color:#fff;border:none;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer}
+.hr-recv-wrong{display:block;width:100%;background:none;border:none;color:#8A3B00;font-size:11.5px;text-decoration:underline;padding:10px;margin-bottom:6px;cursor:pointer}
+.hr-recv-nudge{width:100%;padding:12px;margin-bottom:10px;background:#FFF3DC;color:#7A4A00;border:1.5px solid #F0C36D;border-radius:10px;font-size:13px;cursor:pointer}
+.cal-open{width:100%;padding:11px;margin-bottom:10px;background:#fff;color:#4A148C;border:1.5px solid #CE93D8;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer}
+.cal-card{max-height:92vh;overflow-y:auto;width:94%;max-width:420px;box-sizing:border-box}
+.cal-nav{display:flex;justify-content:space-between;align-items:center;margin:10px 0}
+.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.cal-dow{text-align:center;font-size:10px;font-weight:700;color:#6b7a86}
+.cal-day{height:40px;border:1.5px solid #e4e8ec;border-radius:8px;background:#fff;color:#222;font-size:13px;cursor:pointer;padding:0}
+.cal-day.reg,.cal-key.reg{background:#C62828;border-color:#C62828;color:#fff;font-weight:800}
+.cal-day.snw,.cal-key.snw{background:#FFCDD2;border-color:#C62828;color:#8E0000;font-weight:800}
+.cal-day.sw,.cal-key.sw{background:#fff;border:1.5px dashed #C62828;color:#C62828;font-weight:800}
+.cal-day.today{box-shadow:0 0 0 2px #4A148C}
+.cal-day.picked{outline:3px solid #1F4E78}
+.cal-legend{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:10.5px;color:#56505E;margin:10px 0}
+.cal-key{display:inline-block;width:12px;height:12px;border-radius:3px;border-style:solid;border-width:1.5px;margin-left:6px}
+.cal-item{display:flex;gap:10px;padding:7px 0;border-bottom:1px dashed #eee;font-size:12.5px;cursor:pointer}
+.cal-item>strong{color:#C62828;min-width:22px;font-size:15px}
+.cal-item small{color:#6b7a86}
+.cal-form{margin-top:10px;padding:10px;border:1.5px solid #AEC6DC;border-radius:10px;display:flex;flex-direction:column;gap:7px}
+.cal-preset{width:100%;padding:10px;margin-top:8px;background:#fff;color:#C62828;border:1.5px solid #E6B0AA;border-radius:9px;font-size:12px;font-weight:700;cursor:pointer}
+.cal-rates{margin-top:10px;font-size:12px}
+.cal-rates summary{cursor:pointer;font-weight:700;color:#4A148C;padding:8px 0}
+.cal-rate{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0;border-bottom:1px dashed #eee}
+.cal-rate input[type=number]{width:72px;min-height:36px;text-align:right;border:1.5px solid #d0d7dd;border-radius:7px;padding:4px 6px}
+.hr-closed{background:#E6F4EF;border:1.5px solid #9FD3BE;color:#0A5C46;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.5;margin:10px 0}
+.hra-close-btn{width:100%;padding:12px;margin-top:8px;background:#4A148C;color:#fff;border:none;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer}
+.hra-close-btn.reopen{background:#fff;color:#8A3B00;border:1.5px solid #F0A96D}
+.hr-report-btn{width:100%;padding:11px;background:#fff;color:#8A3B00;border:1.5px solid #F0A96D;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer}
+.hr-report-link{display:block;margin-top:4px;background:none;border:1px solid #e0c3a8;border-radius:7px;color:#8A3B00;font-size:10px;font-weight:700;padding:5px 7px;cursor:pointer;white-space:nowrap}
+.hra-reply{width:100%;box-sizing:border-box;margin:6px 0;padding:8px 10px;border:1.5px solid #d0d7dd;border-radius:8px;font-size:13px;font-family:inherit;resize:vertical}
 .hr-carry{display:inline-block;margin-left:4px;font-size:9.5px;font-weight:700;
   background:#FFF3DC;color:#C07000;padding:1px 6px;border-radius:9px;white-space:nowrap}
 .hra-ap-date{color:#9aa7b2;font-size:10px;font-weight:400}
@@ -2114,6 +2172,25 @@ button,.tnav,.logout-btn{max-width:100%}
   </div>
 </div>
 
+<!-- ══ PLAN THE DELIVERY ROUTE — order the day's client stops ══ -->
+<div class="modal-overlay" id="route-modal" style="display:none">
+  <div class="modal-card" style="max-width:520px;width:94%">
+    <div class="epm-title">🗺 Plan Route</div>
+    <div class="epm-sub"><strong id="rp-veh"></strong> · <span id="rp-date"></span></div>
+    <div class="rp-count" id="rp-count"></div>
+    <div class="rp-howto">Use ▲▼ to order the stops. The driver sees them in this order.</div>
+
+    <div id="rp-body" class="rp-body"></div>
+
+    <div class="modal-err" id="rp-err" style="margin-top:8px;margin-bottom:8px"></div>
+    <div class="epm-btns">
+      <button class="epm-cancel" onclick="closeRoutePlanner()">Cancel</button>
+      <button class="rp-reset-btn" onclick="rpResetOrder()">↺ Default</button>
+      <button class="epm-save" id="rp-save" onclick="saveRoutePlan()" style="display:none">💾 Save route</button>
+    </div>
+  </div>
+</div>
+
 <!-- ══ CORRECT THE SALES LOG — delete duplicates, set pull location ══ -->
 <div class="modal-overlay" id="saleslog-modal" style="display:none">
   <div class="modal-card" style="max-width:520px;width:94%">
@@ -2182,6 +2259,46 @@ button,.tnav,.logout-btn{max-width:100%}
     <div class="epm-btns">
       <button class="epm-cancel" onclick="closeDeductModal()">Cancel</button>
       <button class="epm-save ded" id="ded-save-btn" onclick="saveDeduct()">💾 Deduct from pay</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ WORK CALENDAR ══ -->
+<div class="modal-overlay" id="cal-modal" style="display:none">
+  <div class="modal-card cal-card">
+    <div class="epm-title">📅 Work Calendar</div>
+    <div id="cal-body"></div>
+    <div class="epm-btns"><button class="epm-cancel" onclick="closeCalendar()">Close</button></div>
+  </div>
+</div>
+
+<!-- ══ EMPLOYEE REPORTS A PROBLEM ══ -->
+<div class="modal-overlay" id="report-modal" style="display:none">
+  <div class="modal-card">
+    <div class="epm-title">⚠ Report a Problem</div>
+    <div class="epm-sub">Admin will check it and reply. It does not change your pay by itself.</div>
+
+    <label class="epm-label">What is wrong?</label>
+    <select class="epm-select" id="rpt-category">
+      <option value="">-- Select --</option>
+      <option value="Wrong time in / out">Wrong time in / out</option>
+      <option value="Missing day">Missing day</option>
+      <option value="Pay amount">Pay amount is wrong</option>
+      <option value="Deduction question">Question about a deduction</option>
+      <option value="Other">Other</option>
+    </select>
+
+    <label class="epm-label">Which date? (optional)</label>
+    <input type="date" class="epm-select" id="rpt-date">
+
+    <label class="epm-label">Explain</label>
+    <textarea id="rpt-text" rows="4" maxlength="500" placeholder="e.g. I timed out at 5:30 but it shows no time-out"
+      style="width:100%;padding:9px 11px;border:1.5px solid #d0d7dd;border-radius:8px;font-size:13px;font-family:inherit;resize:vertical"></textarea>
+
+    <div class="modal-err" id="rpt-err" style="margin-top:8px;margin-bottom:8px"></div>
+    <div class="epm-btns">
+      <button class="epm-cancel" onclick="closeReportModal()">Cancel</button>
+      <button class="epm-save" id="rpt-save-btn" onclick="submitReport()">📨 Send Report</button>
     </div>
   </div>
 </div>
@@ -2330,6 +2447,7 @@ button,.tnav,.logout-btn{max-width:100%}
       </div>
       <div class="hra-jump-hint" id="hra-jump-hint"></div>
     </div>
+    <button class="cal-open" onclick="openCalendar()">📅 Work Calendar &amp; holidays</button>
     <button class="hr-per-btn" style="width:100%;padding:9px" onclick="openOpHoursModal()">⚙ Operating Hours — basis for lateness &amp; undertime</button>
     <div id="hra-content"><div class="hr-loading">Loading payroll…</div></div>
   </div>
@@ -2387,6 +2505,7 @@ button,.tnav,.logout-btn{max-width:100%}
       <div class="hr-period-label" id="hr-period-label">Loading…</div>
       <button class="hr-per-btn" id="hr-next-btn" onclick="hrShiftPeriod(1)">Next ›</button>
     </div>
+    <button class="cal-open" onclick="openCalendar()">📅 Work Calendar &amp; holidays</button>
     <div id="hr-content">
       <div class="hr-loading">Loading your record…</div>
     </div>

@@ -1015,20 +1015,16 @@ function _renderInvoiceDetail(d){
   document.getElementById('inv-detail-body').innerHTML = html;
 }
 
-// Reprint a past invoice — customer copy, then merchant copy on the second tap
-let _reprintStep = 0;
+// Reprint a past invoice — always the CUSTOMER COPY, every tap. Reprints are
+// for handing a customer their receipt again, so there's no copy-toggling to
+// get wrong; the print is marked (REPRINT) so it can't pass as an original.
 function reprintInvoice(){
   if(!_invDetail) return;
-  const rcpt = _buildReceiptFromData(_invDetail);
   const pv = document.getElementById('inv-print-view');
   if(!pv) return;
-  const copyLabel = _reprintStep === 0 ? 'CUSTOMER COPY' : 'MERCHANT COPY';
-  pv.innerHTML = rcpt.replace('<div class="rcp-div"></div>',
-    '<div class="rcp-copy-label">'+copyLabel+' (REPRINT)</div><div class="rcp-div"></div>');
+  pv.innerHTML = _buildReceiptFromData(_invDetail).replace('<div class="rcp-div"></div>',
+    '<div class="rcp-copy-label">CUSTOMER COPY (REPRINT)</div><div class="rcp-div"></div>');
   window.print();
-  _reprintStep = _reprintStep === 0 ? 1 : 0;
-  const btn = document.getElementById('inv-reprint-btn');
-  if(btn) btn.textContent = _reprintStep === 1 ? '🖨 Print Merchant Copy' : '🖨 Reprint Receipt';
 }
 
 function _requireSignature(){

@@ -35,9 +35,12 @@ function doPost(e) {
                          'CanManagePODist','CanManagePORetail',
                          'CanBackorderDist','CanBackorderRetail',
                          'CanProduction','CanTransfer','CanViewProductList','CanStockAdjust','PLView',
-                         'CanManageDealers','CanCreateInvoice']);
+                         'CanManageDealers','CanCreateInvoice',
+                         'CanViewCountHistory','CanApprovePODist','CanApprovePORetail',
+                         'DailyRate','PayType','Schedule','Allowance','CanEditSalesLog']);
         sheet.appendRow(['Adrian','admin2026','admin','All',
-                         'YES','YES','YES','YES','YES','YES','YES','YES','YES','YES','both','YES','YES']);
+                         'YES','YES','YES','YES','YES','YES','YES','YES','YES','YES','both','YES','YES',
+                         'YES','YES','YES', 0,'daily','', 0,'YES']);
       }
       const rows = sheet.getDataRange().getValues();
       const staff = rows.slice(1).filter(r => r[0]).map(r => ({
@@ -64,7 +67,10 @@ function doPost(e) {
         dailyRate:           Number(r[20]) || 0,  // U: basis for HR pay estimates
         payType:             String(r[21]||'daily').toLowerCase()==='hourly' ? 'hourly' : 'daily', // V
         schedule:            String(r[22]||'').trim(),  // W: Work Schedule name
-        allowance:           Number(r[23]) || 0         // X: daily allowance
+        allowance:           Number(r[23]) || 0,        // X: daily allowance
+        // Y: may correct the Sales Log — delete duplicated invoice lines and set
+        // a pull location on rows imported before location tracking existed.
+        canEditSalesLog:     String(r[24]|| 'NO').toUpperCase() === 'YES'
       }));
       return ok({ staff });
     }
@@ -103,8 +109,12 @@ function doPost(e) {
         data.canApprovePODist   ? 'YES' : 'NO',                    // S: CanApprovePODist
         data.canApprovePORetail ? 'YES' : 'NO',                    // T: CanApprovePORetail
         Number(data.dailyRate) || 0,                               // U: Daily Rate (HR)
-        String(data.payType||'daily').toLowerCase()==='hourly' ? 'hourly' : 'daily'  // V: Pay Type
+        String(data.payType||'daily').toLowerCase()==='hourly' ? 'hourly' : 'daily',  // V: Pay Type
+        String(data.schedule||'').trim(),                          // W: Work Schedule
+        Number(data.allowance) || 0,                               // X: Daily Allowance
+        data.canEditSalesLog    ? 'YES' : 'NO'                     // Y: CanEditSalesLog
       ]);
+      if (sheet.getRange(1, 25).getValue() === '') sheet.getRange(1, 25).setValue('CanEditSalesLog');
       if (sheet.getRange(1, 18).getValue() === '') sheet.getRange(1, 18).setValue('CanViewCountHistory');
       if (sheet.getRange(1, 19).getValue() === '') sheet.getRange(1, 19).setValue('CanApprovePODist');
       if (sheet.getRange(1, 20).getValue() === '') sheet.getRange(1, 20).setValue('CanApprovePORetail');
@@ -149,6 +159,9 @@ function doPost(e) {
             sheet.getRange(i+1, 23).setValue(String(data.schedule).trim());
           if (data.allowance !== undefined && data.allowance !== null && data.allowance !== '')
             sheet.getRange(i+1, 24).setValue(Number(data.allowance) || 0);
+          if (data.canEditSalesLog !== undefined)
+            sheet.getRange(i+1, 25).setValue(data.canEditSalesLog ? 'YES' : 'NO');
+          if (sheet.getRange(1, 25).getValue() === '') sheet.getRange(1, 25).setValue('CanEditSalesLog');
           if (sheet.getRange(1, 23).getValue() === '') sheet.getRange(1, 23).setValue('Work Schedule');
           if (sheet.getRange(1, 24).getValue() === '') sheet.getRange(1, 24).setValue('Daily Allowance');
           if (sheet.getRange(1, 18).getValue() === '') sheet.getRange(1, 18).setValue('CanViewCountHistory');
@@ -387,11 +400,11 @@ function doPost(e) {
       const res = hrComputeDays(grouped[unameL] || {}, who.dailyRate, who.payType, cfg,
                                 hrPayAdjustments(ss)[unameL]);
       const isCur = (Number(data.offset)||0) === 0;
-      const adv = hrAdvanceForCutoff(hrCashAdvances(ss)[unameL], range, isCur);
+      const adv = hrAdvanceForCutoff(hrCashAdvances(ss)[unameL], range, hrClosedCutoffs(ss));
       const cashAdvance = adv.total;
       // Additions: daily allowance for every day worked, plus approved reimbursements
       const allowance = (who.allowance || 0) * res.daysWorked;
-      const rmb = hrReimburseForCutoff(hrReimbursements(ss)[unameL], range, isCur);
+      const rmb = hrReimburseForCutoff(hrReimbursements(ss)[unameL], range, hrClosedCutoffs(ss));
       // Manual admin-entered extras, matched to this cutoff by their own date
       const addp = hrAddPayForCutoff(hrAdditionalPay(ss)[unameL], range);
       // Manual deductions (shortage, damage) — also matched by their own date
@@ -406,7 +419,7 @@ function doPost(e) {
       const expected  = Math.max(0, rawNet);
       const shortfall = rawNet < 0 ? -rawNet : 0;
 
-      return ok({
+      const live = ({
         period:      range.label,
         startDate:   range.startDate,
         endDate:     range.endDate,
@@ -466,6 +479,7 @@ function doPost(e) {
           emergencyPerMonth:  HR_EMERGENCY_PER_MONTH
         }
       });
+      return ok(hrFrozenMine(ss, range, unameL, live));
     }
 
     // ── OPERATING HOURS (admin-editable basis for lateness & undertime) ──
@@ -486,6 +500,7 @@ function doPost(e) {
       const type = String(data.type||'HOLD').toUpperCase() === 'VOID' ? 'VOID' : 'HOLD';
       const reason = String(data.reason||'').trim();
       if (!emp) return err('Employee is required');
+      if (hrIsClosedDate(ss, date)) return err(HR_CLOSED_MSG);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return err('A valid date is required');
       if (!reason) return err('A reason is required — the employee will see and answer this');
 
@@ -542,6 +557,7 @@ function doPost(e) {
       for (let i = 1; i < rows.length; i++) {
         if (String(rows[i][0]) !== String(data.adjustmentId||'')) continue;
         if (String(rows[i][7]||'') !== 'Active') return err('This record is already ' + rows[i][7]);
+        if (hrIsClosedDate(ss, rows[i][4])) return err(HR_CLOSED_MSG);
         sh.getRange(i+1, 8).setValue(newStatus);
         sh.getRange(i+1, 11).setValue(String(data.by||'admin'));
         sh.getRange(i+1, 12).setValue(Utilities.formatDate(new Date(), HR_TZ, 'yyyy-MM-dd HH:mm:ss'));
@@ -743,8 +759,11 @@ function doPost(e) {
       if (amt > 100000)  return err('That amount looks wrong — please confirm and re-enter');
       const emp = String(data.employee||'').trim();
       if (!emp) return err('Pick the employee');
-      const payDate = String(data.date||'').trim();
+      let payDate = String(data.date||'').trim();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate)) return err('Pick the date this applies to');
+      // A closed payslip never changes: move the entry to the next open cutoff
+      const asked = payDate;
+      payDate = hrFirstOpenDate(ss, payDate);
       const type = String(data.type||'').trim();
       if (!type) return err('Pick the type of pay');
 
@@ -755,8 +774,8 @@ function doPost(e) {
       const id  = 'AP-' + Utilities.formatDate(new Date(), HR_TZ, 'yyyyMMddHHmmss')
                 + '-' + Math.floor(Math.random()*900+100);
       sh.appendRow([ id, now, String(data.createdBy||''), emp, payDate, type,
-                     amt, String(data.note||'').trim(), 'Active' ]);
-      return ok({ id: id, employee: emp, amount: amt, date: payDate, type: type });
+                     amt, String((asked !== payDate ? '(for '+asked+') ' : '') + String(data.note||'').trim()), 'Active' ]);
+      return ok({ movedFrom: asked !== payDate ? asked : '', id: id, employee: emp, amount: amt, date: payDate, type: type });
     }
 
     // Cancel a mistyped entry — kept as a row so the trail survives
@@ -771,6 +790,7 @@ function doPost(e) {
         if (String(rows[i][0]).trim() !== wantId) continue;
         if (String(rows[i][8]||'').trim().toLowerCase() === 'cancelled')
           return err('That entry was already cancelled');
+        if (hrIsClosedDate(ss, rows[i][4])) return err(HR_CLOSED_MSG);
         sh.getRange(i+1, 9).setValue('Cancelled');
         return ok({ id: wantId });
       }
@@ -785,8 +805,11 @@ function doPost(e) {
       if (amt > 100000)  return err('That amount looks wrong — please confirm and re-enter');
       const emp = String(data.employee||'').trim();
       if (!emp) return err('Pick the employee');
-      const dedDate = String(data.date||'').trim();
+      let dedDate = String(data.date||'').trim();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dedDate)) return err('Pick the date this applies to');
+      // A closed payslip never changes: move the entry to the next open cutoff
+      const asked = dedDate;
+      dedDate = hrFirstOpenDate(ss, dedDate);
       const type = String(data.type||'').trim();
       if (!type) return err('Pick the type of deduction');
       // A deduction takes money off someone's pay — the employee is entitled to
@@ -801,8 +824,8 @@ function doPost(e) {
       const id  = 'DD-' + Utilities.formatDate(new Date(), HR_TZ, 'yyyyMMddHHmmss')
                 + '-' + Math.floor(Math.random()*900+100);
       sh.appendRow([ id, now, String(data.createdBy||''), emp, dedDate, type,
-                     amt, note, 'Active' ]);
-      return ok({ id: id, employee: emp, amount: amt, date: dedDate, type: type });
+                     amt, (asked !== dedDate ? '(for '+asked+') ' : '') + note, 'Active' ]);
+      return ok({ movedFrom: asked !== dedDate ? asked : '', id: id, employee: emp, amount: amt, date: dedDate, type: type });
     }
 
     // Cancel a mistaken deduction — kept as a row so the trail survives
@@ -817,6 +840,7 @@ function doPost(e) {
         if (String(rows[i][0]).trim() !== wantId) continue;
         if (String(rows[i][8]||'').trim().toLowerCase() === 'cancelled')
           return err('That entry was already cancelled');
+        if (hrIsClosedDate(ss, rows[i][4])) return err(HR_CLOSED_MSG);
         sh.getRange(i+1, 9).setValue('Cancelled');
         return ok({ id: wantId });
       }
@@ -894,6 +918,215 @@ function doPost(e) {
     }
 
     // One reader for both request types. Employees get their own; admin gets all.
+    // ── REPORTED PROBLEMS — an employee questions a day or a pay line ──
+    // Sheet cols: 0 ID · 1 Created At · 2 Employee · 3 Filed By · 4 Work Date ·
+    //   5 Category · 6 Message · 7 Status (Open|Fixed|No change) · 8 Reply ·
+    //   9 Replied By · 10 Replied At
+    // A report changes no pay by itself; admin corrects the record separately.
+    if (data.action === 'submitHRReport') {
+      const emp = String(data.employee||'').trim();
+      const msg = String(data.message||'').trim();
+      const day = String(data.workDate||'').trim();
+      if (!emp) return err('Missing employee');
+      if (!msg) return err('Describe the problem');
+      if (msg.length > 500) return err('Keep it under 500 characters');
+      if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return err('Pick a valid date');
+      const sh = getOrCreateSheet(ss, 'HR Reports', [
+        'ID','Created At','Employee','Filed By','Work Date','Category','Message',
+        'Status','Reply','Replied By','Replied At'
+      ]);
+      const now = Utilities.formatDate(new Date(), HR_TZ, 'yyyy-MM-dd HH:mm:ss');
+      const id  = 'HRR-' + Utilities.formatDate(new Date(), HR_TZ, 'yyyyMMddHHmmss')
+                + '-' + Math.floor(Math.random()*900+100);
+      sh.appendRow([ id, now, emp, String(data.filedBy||emp), day,
+        hrSheetText(data.category||'Other'), hrSheetText(msg), 'Open', '', '', '' ]);
+      return ok({ reportId: id });
+    }
+
+    if (data.action === 'replyHRReport') {
+      if (String(data.role||'').toLowerCase() !== 'admin') return err('Admin only');
+      const reply   = String(data.reply||'').trim();
+      const outcome = data.outcome === 'Fixed' ? 'Fixed' : 'No change';
+      if (!reply) return err('Write a reply so they know what happened');
+      const sh = ss.getSheetByName('HR Reports');
+      if (!sh) return err('No reports found');
+      const rows = sh.getDataRange().getValues();
+      for (let i = 1; i < rows.length; i++) {
+        if (String(rows[i][0]) !== String(data.reportId||'')) continue;
+        if (String(rows[i][7]) !== 'Open') return err('That report was already answered — refresh');
+        const now = Utilities.formatDate(new Date(), HR_TZ, 'yyyy-MM-dd HH:mm:ss');
+        sh.getRange(i+1, 8, 1, 4).setValues([[outcome, hrSheetText(reply), String(data.by||''), now]]);
+        return ok({ reportId: String(data.reportId), outcome: outcome });
+      }
+      return err('Report not found');
+    }
+
+    // ── EMPLOYEE CONFIRMS THEY WERE PAID ──────────────────────────────
+    if (data.action === 'confirmPayReceived') {
+      const me = String(data.username||'').trim().toLowerCase();
+      // A receipt only means something if it comes from the person paid
+      if (!me || me !== String(data.by||'').trim().toLowerCase())
+        return err('Only the employee can confirm their own pay');
+      const start = hrCutoffRange(Number(data.offset)||0).startDate;
+      const lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+      try {
+        const sh = ss.getSheetByName('Payslips');
+        const rows = sh ? sh.getDataRange().getValues() : [];
+        for (let i = 1; i < rows.length; i++) {
+          const r = rows[i];
+          if (r[6] !== 'Closed' || hrDay(r[0]) !== start) continue;
+          if (String(r[2]).trim().toLowerCase() !== me) continue;
+          if (r[14]) return err('Already confirmed');
+          if (Math.abs(Number(r[3]) - Number(data.amount)) > 0.005)
+            return err('This payslip changed. Refresh and check the amount again.');
+          const now = Utilities.formatDate(new Date(), HR_TZ, 'yyyy-MM-dd HH:mm:ss');
+          if (!rows[0][14]) sh.getRange(1, 15, 1, 2).setValues([['Received At','Received Amount']]);
+          sh.getRange(i+1, 15, 1, 2).setValues([[now, Number(r[3])]]);
+          return ok({ received: now });
+        }
+        return err('That payslip is not available. Refresh and try again.');
+      } finally { lock.releaseLock(); }
+    }
+
+    // ── WORK CALENDAR: holidays and pay multipliers ───────────────────
+    // Step 1 only records them; the pay engine does not use them yet.
+    if (data.action === 'getCalendar') {
+      return ok({ holidays: hrHolidays(ss), rules: hrPayRules(ss),
+                  defaults: HR_PAY_DEFAULTS, presetYears: Object.keys(HR_PRESET_HOLIDAYS) });
+    }
+
+    if (data.action === 'saveHoliday' || data.action === 'deleteHoliday'
+        || data.action === 'loadHolidayPreset' || data.action === 'savePayRules') {
+      if (String(data.role||'').toLowerCase() !== 'admin') return err('Admin only');
+      const lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+      try {
+        const by = String(data.by||'');
+        if (data.action === 'savePayRules') {
+          const rows = [['Key','Value','Updated By']];
+          const given = data.rules || {};
+          for (const k in HR_PAY_DEFAULTS) {
+            if (k === 'smallRetailExempt') { rows.push([k, given[k] === 'YES' ? 'YES' : 'NO', by]); continue; }
+            const n = Number(given[k]);
+            if (!(n >= 0 && n <= 500)) return err('Each rate must be between 0 and 500 percent');
+            rows.push([k, n, by]);
+          }
+          const sh = ss.getSheetByName('Pay Rules') || ss.insertSheet('Pay Rules');
+          sh.getRange(1, 1, rows.length, 3).setValues(rows);
+          return ok({ saved: true });
+        }
+
+        const sh = getOrCreateSheet(ss, 'Holidays', ['Date','Name','Type','Updated By']);
+        const rows = sh.getDataRange().getValues();
+        const rowOf = function(d){
+          for (let i = 1; i < rows.length; i++) if (hrDay(rows[i][0]) === d) return i + 1;
+          return 0;
+        };
+        if (data.action === 'loadHolidayPreset') {
+          const list = HR_PRESET_HOLIDAYS[String(data.year)];
+          if (!list) return err('No official list stored for that year');
+          // Only fills gaps, so your own edits are never overwritten
+          const add = list.filter(function(h){ return !rowOf(h[0]); })
+            .map(function(h){ return [h[0], h[1], HR_HOLIDAY_TYPES[h[2]], by]; });
+          if (add.length) sh.getRange(rows.length + 1, 1, add.length, 4).setValues(add);
+          return ok({ added: add.length });
+        }
+
+        const date = String(data.date||'').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return err('Pick a date');
+        const at = rowOf(date);
+        if (data.action === 'deleteHoliday') {
+          if (!at) return err('No holiday on that date');
+          sh.deleteRow(at);
+          return ok({ removed: date });
+        }
+        const name = String(data.name||'').trim();
+        if (!name) return err('Name the holiday');
+        if (HR_HOLIDAY_TYPES.indexOf(data.type) < 0) return err('Pick the holiday type');
+        sh.getRange(at || rows.length + 1, 1, 1, 4).setValues([[date, hrSheetText(name), data.type, by]]);
+        return ok({ saved: date });
+      } finally { lock.releaseLock(); }
+    }
+
+    // ── CLOSE A CUTOFF → saved payslips ───────────────────────────────
+    if (data.action === 'closeCutoff') {
+      if (String(data.role||'').toLowerCase() !== 'admin') return err('Admin only');
+      const offset = Number(data.offset)||0;
+      const range  = hrCutoffRange(offset);
+      if (range.endDate >= hrToday()) return err('That cutoff has not ended yet');
+      const lock = LockService.getScriptLock();
+      lock.waitLock(30000);
+      try {
+        if (hrClosedCutoffs(ss)[range.startDate]) return err('That cutoff is already closed');
+        // Same handlers the screens use, so a payslip can never disagree with them
+        const ask = function(action, extra){
+          const body = Object.assign({ _token: data._token, action: action, offset: offset }, extra||{});
+          const res  = JSON.parse(doPost({ postData:{ contents: JSON.stringify(body) } }).getContent());
+          if (res.status !== 'ok') throw new Error(res.msg || (action + ' failed'));
+          return res;
+        };
+        const before = ask('getHRSummary', { role:'admin' });
+        if (!before.employees.length) return err('Nothing to close for this cutoff');
+        const ids = {};
+        before.employees.forEach(function(e){
+          const open = function(list){ return (list||[])
+            .filter(function(x){ return x.state === 'outstanding'; }).map(function(x){ return x.id; }); };
+          ids[e.username] = { adv: open(e.advanceItems), rmb: open(e.reimbursementItems) };
+        });
+        const all = function(k){ return Object.keys(ids).reduce(function(a,u){ return a.concat(ids[u][k]); }, []); };
+        let saved = false;
+        try {
+          // Everything counted in this payout is now settled against it
+          hrMarkPaid(ss, all('adv'), all('rmb'), range.startDate);
+          const after = ask('getHRSummary', { role:'admin' });
+          const now = Utilities.formatDate(new Date(), HR_TZ, 'yyyy-MM-dd HH:mm:ss');
+          const rows = after.employees.map(function(e){
+            const mine = ask('getMyHR', { username: e.username });
+            delete mine.status; delete mine.leavePolicy; delete mine.toConfirm;
+            const k = ids[e.username] || { adv:[], rmb:[] };
+            return [ range.startDate, range.label, e.username, e.expected,
+              JSON.stringify(mine), JSON.stringify(e), 'Closed', String(data.by||''), now,
+              '', '', '', k.adv.join(','), k.rmb.join(','), '', '' ];
+          });
+          const sh = getOrCreateSheet(ss, 'Payslips', HR_PAYSLIP_HEADERS);
+          sh.getRange(sh.getLastRow()+1, 1, rows.length, HR_PAYSLIP_HEADERS.length).setValues(rows);
+          saved = true;
+          return ok({ closed: range.label, payslips: rows.length });
+        } finally {
+          if (!saved) hrMarkPaid(ss, all('adv'), all('rmb'), '');   // undo on failure
+        }
+      } finally { lock.releaseLock(); }
+    }
+
+    if (data.action === 'reopenCutoff') {
+      if (String(data.role||'').toLowerCase() !== 'admin') return err('Admin only');
+      const reason = String(data.reason||'').trim();
+      if (!reason) return err('Give a reason for reopening');
+      const start = hrCutoffRange(Number(data.offset)||0).startDate;
+      const lock = LockService.getScriptLock();
+      lock.waitLock(30000);
+      try {
+        const sh = ss.getSheetByName('Payslips');
+        if (!sh) return err('That cutoff is not closed');
+        const rows = sh.getDataRange().getValues();
+        const now = Utilities.formatDate(new Date(), HR_TZ, 'yyyy-MM-dd HH:mm:ss');
+        let adv = [], rmb = [], n = 0;
+        for (let i = 1; i < rows.length; i++) {
+          if (hrDay(rows[i][0]) !== start || rows[i][6] !== 'Closed') continue;
+          // Old payslip rows stay on the sheet as the history of what was shown
+          sh.getRange(i+1, 7).setValue('Reopened');
+          sh.getRange(i+1, 10, 1, 3).setValues([[String(data.by||''), now, hrSheetText(reason)]]);
+          adv = adv.concat(String(rows[i][12]||'').split(',').filter(String));
+          rmb = rmb.concat(String(rows[i][13]||'').split(',').filter(String));
+          n++;
+        }
+        if (!n) return err('That cutoff is not closed');
+        hrMarkPaid(ss, adv, rmb, '');
+        return ok({ reopened: n });
+      } finally { lock.releaseLock(); }
+    }
+
     if (data.action === 'getHRRequests') {
       const isAdmin = String(data.role||'').toLowerCase() === 'admin';
       const meL = String(data.username||'').trim().toLowerCase();
@@ -943,7 +1176,8 @@ function doPost(e) {
 
       advances.reverse(); leaves.reverse(); reimbursements.reverse();   // newest first
       return ok({ advances: advances.slice(0,100), leaves: leaves.slice(0,100),
-                  reimbursements: reimbursements.slice(0,100) });
+                  reimbursements: reimbursements.slice(0,100),
+                  reports: hrReports(ss, isAdmin ? '' : meL) });
     }
 
     // Approve / reject either type. Approving an advance leaves it unsettled so
@@ -983,6 +1217,7 @@ function doPost(e) {
         // label. The advance keeps showing as a deduction in THAT cutoff forever, so
         // the historical record always matches what the employee actually received.
         const cutStart = String(data.cutoffStart||'') || hrCutoffRange(0).startDate;
+        if (hrIsClosedDate(ss, cutStart)) return err(HR_CLOSED_MSG);
         sh.getRange(i+1, 9).setValue(cutStart);   // Deducted Cutoff
         sh.getRange(i+1, 10).setValue('YES');     // Settled
         return ok({ settled: String(data.requestId) });
@@ -1010,15 +1245,16 @@ function doPost(e) {
       const rmbAll    = hrReimbursements(ss);
       const addAll    = hrAdditionalPay(ss);
       const dedAll    = hrDeductions(ss);
+      const closedAll = hrClosedCutoffs(ss);
       Object.keys(payMap).forEach(function(uL){
         const who = payMap[uL];
         const cfgWho = hrScheduleFor(ss, who, cfgAll, range.startDate);   // per-employee, per-cutoff
         const res = hrComputeDays(grouped[uL] || {}, who.dailyRate, who.payType, cfgWho,
                                   adjAll[uL]);
-        const advInfo = hrAdvanceForCutoff(advMap[uL], range, isCurrent);
+        const advInfo = hrAdvanceForCutoff(advMap[uL], range, closedAll);
         const adv = advInfo.total;
         const allowW = (who.allowance || 0) * res.daysWorked;
-        const rmbW   = hrReimburseForCutoff(rmbAll[uL], range, isCurrent);
+        const rmbW   = hrReimburseForCutoff(rmbAll[uL], range, closedAll);
         const addW   = hrAddPayForCutoff(addAll[uL], range);
         const dedW   = hrDeductForCutoff(dedAll[uL], range);
         const rawNetW = res.gross + allowW + rmbW.total + addW.total
@@ -1080,7 +1316,7 @@ function doPost(e) {
 
       employees.sort(function(a,b){ return a.username.localeCompare(b.username); });
 
-      return ok({
+      const live = ({
         period:    range.label,
         startDate: range.startDate,
         endDate:   range.endDate,
@@ -1093,6 +1329,7 @@ function doPost(e) {
         totalAdvances:   r2(totalAdvances),
         employees: employees
       });
+      return ok(hrFrozenSummary(ss, range, live));
     }
 
     // ── GET ALL SKUs ───────────────────────────────────────────────────
@@ -2675,6 +2912,307 @@ function doPost(e) {
     // Upsert by invoice: re-uploading a corrected/completed export REPLACES the
     // existing rows of any invoice it contains (it does not stack on top of the
     // old upload). Inventory is adjusted by the NET difference only, so a re-upload
+    // ── ROUTE PLAN: read today's stops for a van, in the saved order ──
+    if (data.action === 'getRoutePlan') {
+      const dateR = String(data.date||'').trim();
+      const veh   = String(data.vehicle||'').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateR)) return err('Pick a date');
+      if (!veh) return err('Pick a vehicle');
+
+      const live = rpDealersForDay(ss, dateR, veh);     // what the load list says today
+      const info = rpDealerInfo(ss);
+      const sh   = getOrCreateSheet(ss, 'Route Plan', RP_HEADERS);
+
+      // Saved order for this date + van
+      const saved = [];
+      sh.getDataRange().getValues().slice(1).forEach(function(r){
+        const d = (r[0] instanceof Date)
+          ? Utilities.formatDate(r[0], Session.getScriptTimeZone(), 'yyyy-MM-dd')
+          : String(r[0]||'').slice(0,10);
+        if (d !== dateR) return;
+        if (String(r[1]||'').trim() !== veh) return;
+        saved.push({
+          seq:    Number(r[2]) || 0,
+          dealer: String(r[3]||'').trim(),
+          status: String(r[5]||'Pending').trim(),
+          deliveredAt: String(r[6]||'').trim(),
+          deliveredBy: String(r[7]||'').trim()
+        });
+      });
+      saved.sort(function(a,b){ return a.seq - b.seq; });
+
+      const stops = [];
+      const seen  = {};
+      // 1) Saved stops keep their order. One whose invoices have since been
+      //    deleted or re-assigned is kept but flagged, never silently dropped —
+      //    a stop vanishing with no explanation is how a delivery gets missed.
+      saved.forEach(function(s){
+        const key = s.dealer.toLowerCase();
+        seen[key] = true;
+        const l = live[key];
+        const i = info[key] || {};
+        stops.push({
+          dealer: s.dealer, bags: l ? l.bags : 0,
+          invoices: l ? Object.keys(l.invoices) : [],
+          status: s.status, deliveredAt: s.deliveredAt, deliveredBy: s.deliveredBy,
+          isNew: false, offLoadList: !l,
+          owner: i.owner||'', phone: i.phone||'', area: i.area||'',
+          address: i.address||'', lat: i.lat, lng: i.lng
+        });
+      });
+      // 2) Dealers that appeared after the route was planned go to the END,
+      //    flagged NEW, so an existing arrangement is never reshuffled.
+      Object.keys(live).forEach(function(key){
+        if (seen[key]) return;
+        const l = live[key];
+        const i = info[key] || {};
+        stops.push({
+          dealer: l.dealer, bags: l.bags, invoices: Object.keys(l.invoices),
+          status: 'Pending', deliveredAt: '', deliveredBy: '',
+          isNew: saved.length > 0, offLoadList: false,
+          owner: i.owner||'', phone: i.phone||'', area: i.area||'',
+          address: i.address||'', lat: i.lat, lng: i.lng
+        });
+      });
+
+      return ok({
+        date: dateR, vehicle: veh, stops: stops,
+        planned: saved.length > 0,
+        totalBags: stops.reduce(function(s,x){ return s + x.bags; }, 0),
+        done: stops.filter(function(x){ return x.status === 'Delivered'; }).length
+      });
+    }
+
+    // ── ROUTE PLAN: save the order ──
+    if (data.action === 'saveRoutePlan') {
+      if (String(data.role||'').toLowerCase() !== 'admin')
+        return err('Admin only — route planning');
+      const dateR = String(data.date||'').trim();
+      const veh   = String(data.vehicle||'').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateR)) return err('Pick a date');
+      if (!veh) return err('Pick a vehicle');
+      const order = (data.dealers||[]).map(function(x){ return String(x||'').trim(); })
+                                      .filter(function(x){ return x; });
+      if (!order.length) return err('No stops to save');
+
+      const rlock = LockService.getScriptLock();
+      rlock.waitLock(20000);
+      try {
+        const sh = getOrCreateSheet(ss, 'Route Plan', RP_HEADERS);
+        const all = sh.getDataRange().getValues();
+        const tz  = Session.getScriptTimeZone();
+        const now = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm:ss');
+
+        // Keep every other date/van untouched; remember any delivered marks so
+        // re-ordering mid-round never wipes out what the driver already did.
+        const keep = [], wasDone = {};
+        for (let i = 1; i < all.length; i++) {
+          const r = all[i];
+          if (!r[0] && !r[3]) continue;
+          const d = (r[0] instanceof Date)
+            ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd') : String(r[0]||'').slice(0,10);
+          if (d === dateR && String(r[1]||'').trim() === veh) {
+            if (String(r[5]||'').trim() === 'Delivered') {
+              wasDone[String(r[3]||'').trim().toLowerCase()] =
+                { at: String(r[6]||''), by: String(r[7]||'') };
+            }
+            continue;                       // replaced below
+          }
+          keep.push(r);
+        }
+
+        const fresh = order.map(function(dealer, idx){
+          const d = wasDone[dealer.toLowerCase()];
+          return [ dateR, veh, idx + 1, dealer, now,
+                   d ? 'Delivered' : 'Pending', d ? d.at : '', d ? d.by : '' ];
+        });
+
+        const rows = keep.concat(fresh);
+        if (sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,RP_HEADERS.length).clearContent();
+        if (rows.length) sh.getRange(2,1,rows.length,RP_HEADERS.length).setValues(
+          rows.map(function(r){ const x=r.slice(0,RP_HEADERS.length);
+            while (x.length < RP_HEADERS.length) x.push(''); return x; })
+        );
+        return ok({ saved: fresh.length, date: dateR, vehicle: veh,
+                    keptDelivered: Object.keys(wasDone).length });
+      } finally { rlock.releaseLock(); }
+    }
+
+    // ── ROUTE PLAN: driver ticks a stop off ──
+    if (data.action === 'markStopDelivered') {
+      const dateR  = String(data.date||'').trim();
+      const veh    = String(data.vehicle||'').trim();
+      const dealer = String(data.dealer||'').trim();
+      if (!dateR || !veh || !dealer) return err('Missing stop details');
+      const undo = data.undo === true;
+      const sh = ss.getSheetByName('Route Plan');
+      if (!sh) return err('No route planned for this day yet');
+      const tz  = Session.getScriptTimeZone();
+      const now = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm:ss');
+      const all = sh.getDataRange().getValues();
+      for (let i = 1; i < all.length; i++) {
+        const r = all[i];
+        const d = (r[0] instanceof Date)
+          ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd') : String(r[0]||'').slice(0,10);
+        if (d !== dateR) continue;
+        if (String(r[1]||'').trim() !== veh) continue;
+        if (String(r[3]||'').trim().toLowerCase() !== dealer.toLowerCase()) continue;
+        sh.getRange(i+1, 6).setValue(undo ? 'Pending'   : 'Delivered');
+        sh.getRange(i+1, 7).setValue(undo ? ''          : now);
+        sh.getRange(i+1, 8).setValue(undo ? ''          : String(data.by||''));
+        return ok({ dealer: dealer, stopStatus: undo ? 'Pending' : 'Delivered', at: undo ? '' : now });
+      }
+      return err('That stop is not on the saved route — refresh and try again');
+    }
+
+    // ── SALES LOG CORRECTIONS (admin or CanEditSalesLog) ──────────────
+    // Two jobs: remove invoice lines that were duplicated or entered wrongly,
+    // and set a pull location on rows imported before location tracking existed.
+    // Both touch money and stock, so both are permission-gated server-side.
+    function slCanEdit(d){
+      if (String(d.role||'').toLowerCase() === 'admin') return true;
+      return d.canEditSalesLog === true || String(d.canEditSalesLog||'').toUpperCase() === 'YES';
+    }
+
+    if (data.action === 'findSalesLogLines') {
+      if (!slCanEdit(data)) return err('You do not have permission to edit the Sales Log');
+      const sheet = ss.getSheetByName('Sales Log - Distribution');
+      if (!sheet) return ok({ lines: [] });
+      const q = String(data.query||'').trim().toLowerCase();
+      if (!q) return ok({ lines: [] });
+      const rows = sheet.getDataRange().getValues();
+      const tzL = Session.getScriptTimeZone();
+      const asDate = function(v){
+        return (v instanceof Date) ? Utilities.formatDate(v, tzL, 'yyyy-MM-dd') : String(v||'').slice(0,10);
+      };
+      const out = [];
+      for (let i = 1; i < rows.length; i++) {
+        const r = rows[i];
+        const inv = String(r[0]||'').trim();
+        if (!inv) continue;
+        const hay = (inv + ' ' + String(r[3]||'') + ' ' + String(r[4]||'') + ' '
+                   + String(r[5]||'')).toLowerCase();
+        if (hay.indexOf(q) === -1) continue;
+        out.push({
+          rowIndex:   i + 1,                       // 1-based sheet row
+          invoice:    inv,
+          date:       asDate(r[1]),
+          dealer:     String(r[3]||''),
+          skuCode:    String(r[4]||''),
+          description:String(r[5]||''),
+          qty:        Number(r[6]) || 0,
+          lineAmount: Number(r[8]) || 0,
+          importedAt: String(r[13]||''),
+          division:   String(r[15]||''),
+          stockMode:  String(r[16]||'load').toLowerCase(),
+          location:   String(r[17]||''),
+          sourceFile: String(r[18]||'')
+        });
+        if (out.length >= 300) break;              // keep the payload sane
+      }
+      return ok({ lines: out });
+    }
+
+    // Set the pull location on existing rows — for invoices imported before the
+    // Location column existed, whose Xero tag was never captured.
+    if (data.action === 'setSalesLogLocation') {
+      if (!slCanEdit(data)) return err('You do not have permission to edit the Sales Log');
+      const loc = String(data.location||'').trim();
+      if (!loc) return err('Pick a location');
+      const sheet = ss.getSheetByName('Sales Log - Distribution');
+      if (!sheet) return err('No sales log found');
+      const wantRows = {};
+      (data.rowIndexes||[]).forEach(function(n){ const v = Number(n); if (v > 1) wantRows[v] = true; });
+      const wantInv = String(data.invoice||'').trim();
+      if (!Object.keys(wantRows).length && !wantInv) return err('Nothing selected');
+      if (sheet.getRange(1,18).getValue() === '') sheet.getRange(1,18).setValue('Location');
+      const rows = sheet.getDataRange().getValues();
+      let changed = 0;
+      for (let i = 1; i < rows.length; i++) {
+        const inv = String(rows[i][0]||'').trim();
+        if (!inv) continue;
+        const hit = wantRows[i+1] || (wantInv && inv === wantInv);
+        if (!hit) continue;
+        sheet.getRange(i+1, 18).setValue(loc);
+        changed++;
+      }
+      if (!changed) return err('No matching rows found — the list may be out of date, please search again');
+      return ok({ updated: changed, location: loc });
+    }
+
+    // Delete invoice lines. Rows imported in 'warehouse' mode already deducted
+    // stock, so deleting them must put that stock BACK or on-hand drifts. Rows
+    // imported in 'load' mode never moved stock, so they delete cleanly.
+    if (data.action === 'deleteSalesLogLines') {
+      if (!slCanEdit(data)) return err('You do not have permission to edit the Sales Log');
+      const slock = LockService.getScriptLock();
+      slock.waitLock(20000);
+      try {
+        const sheet = ss.getSheetByName('Sales Log - Distribution');
+        if (!sheet) return err('No sales log found');
+        const wantRows = {};
+        (data.rowIndexes||[]).forEach(function(n){ const v = Number(n); if (v > 1) wantRows[v] = true; });
+        const wantInv = String(data.invoice||'').trim();
+        if (!Object.keys(wantRows).length && !wantInv) return err('Nothing selected');
+
+        const rows = sheet.getDataRange().getValues();
+        const keep = [];
+        const removed = [];
+        const restoreBySku = {};          // SKU → qty to add back to warehouse
+        for (let i = 1; i < rows.length; i++) {
+          const r = rows[i];
+          const inv = String(r[0]||'').trim();
+          if (!inv) continue;
+          const hit = wantRows[i+1] || (wantInv && inv === wantInv);
+          if (!hit) { keep.push(r); continue; }
+          const sku = String(r[4]||'').trim();
+          const qty = Number(r[6]) || 0;
+          // Only rows that ACTUALLY deducted get their stock returned
+          if (sku && qty && String(r[16]||'').toLowerCase() === 'warehouse') {
+            restoreBySku[sku] = (restoreBySku[sku]||0) + qty;
+          }
+          removed.push({ invoice: inv, skuCode: sku, qty: qty,
+                         stockMode: String(r[16]||'load').toLowerCase() });
+        }
+        if (!removed.length)
+          return err('No matching rows found — the list may be out of date, please search again');
+
+        // Rewrite the data area without the removed rows
+        const width = Math.max(19, (rows[0]||[]).length);
+        const padded = keep.map(function(r){
+          const row = r.slice(); while (row.length < width) row.push(''); return row;
+        });
+        if (sheet.getLastRow() > 1) {
+          sheet.getRange(2, 1, sheet.getLastRow()-1, width).clearContent();
+        }
+        if (padded.length) sheet.getRange(2, 1, padded.length, width).setValues(padded);
+
+        // Put back any stock those rows had deducted
+        let restored = 0;
+        const skus = Object.keys(restoreBySku);
+        if (skus.length) {
+          try {
+            restored = llRestoreWarehouseStock(ss, restoreBySku,
+              'Sales log correction by ' + String(data.by||''));
+          } catch(se) { restored = -1; }   // reported, never silently swallowed
+        }
+
+        // Audit trail — a deletion of sales data must leave a record
+        const log = getOrCreateSheet(ss, 'Sales Log Corrections', [
+          'At','By','Action','Invoice','SKU','Qty','Stock Mode','Stock Restored','Note'
+        ]);
+        const nowS = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
+        removed.forEach(function(x){
+          log.appendRow([ nowS, String(data.by||''), 'DELETE', x.invoice, x.skuCode, x.qty,
+            x.stockMode, (x.stockMode === 'warehouse' ? 'YES' : 'n/a'),
+            String(data.reason||'') ]);
+        });
+
+        return ok({ deleted: removed.length, invoices: [...new Set(removed.map(function(x){return x.invoice;}))],
+                    stockRestoredSkus: skus.length, restoreResult: restored });
+      } finally { slock.releaseLock(); }
+    }
+
     // ── WHAT WOULD THIS UPLOAD OVERWRITE? ─────────────────────────────
     // Read-only look-ahead for the import preview: which of the invoices in the
     // pending file are already on the sheet, and which upload put them there.
@@ -5391,7 +5929,180 @@ function hrCellDate(v) {
 //               historical record keeps showing what they really received.
 //   unsettled → against the CURRENT cutoff, since that's where it will land.
 // (Older rows stored the period label instead of the start date — accept both.)
-function hrAdvanceForCutoff(list, range, isCurrent) {
+const HR_REQUEST_GRACE_DAYS = 3;          // working days, Monday to Saturday
+const HR_CLOSED_MSG = 'That cutoff is closed. Reopen it first.';
+const HR_PAYSLIP_HEADERS = ['Cutoff Start','Cutoff','Employee','Net Pay','Employee View',
+  'Admin View','Status','Closed By','Closed At','Reopened By','Reopened At','Reason',
+  'Advance IDs','Reimbursement IDs','Received At','Received Amount'];
+
+function hrToday() { return Utilities.formatDate(new Date(), HR_TZ, 'yyyy-MM-dd'); }
+function hrDay(v) {
+  return v instanceof Date ? Utilities.formatDate(v, HR_TZ, 'yyyy-MM-dd') : String(v||'').slice(0,10);
+}
+function hrAddDays(d, n) {
+  return new Date(Date.UTC(+d.slice(0,4), +d.slice(5,7)-1, +d.slice(8,10) + n))
+    .toISOString().slice(0,10);
+}
+// Semi-monthly cutoff containing a date
+function hrCutoffOf(d) {
+  const first = +d.slice(8,10) <= 15;
+  const last  = new Date(Date.UTC(+d.slice(0,4), +d.slice(5,7), 0)).getUTCDate();
+  return { start: d.slice(0,8) + (first ? '01' : '16'),
+           end:   d.slice(0,8) + (first ? '15' : last) };
+}
+// Last day a request can be filed and still be paid in the cutoff ending `end`
+function hrRequestDeadline(end) {
+  let d = end, left = HR_REQUEST_GRACE_DAYS;
+  while (left > 0) {
+    d = hrAddDays(d, 1);
+    if (new Date(d + 'T00:00:00Z').getUTCDay() !== 0) left--;   // Sunday not counted
+  }
+  return d;
+}
+// Which cutoff an unsettled advance / reimbursement is paid in: the previous
+// one while it is still open and the request made its deadline, else current.
+function hrPayCutoffStart(requestedAt, closed) {
+  const cur  = hrCutoffOf(hrToday());
+  const prev = hrCutoffOf(hrAddDays(cur.start, -1));
+  const d = String(requestedAt||'').slice(0,10);
+  let home = '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+    const c = hrCutoffOf(d), p = hrCutoffOf(hrAddDays(c.start, -1));
+    home = d <= hrRequestDeadline(p.end) ? p.start : c.start;
+  }
+  return (home <= prev.start && !(closed||{})[prev.start]) ? prev.start : cur.start;
+}
+
+function hrPayslipRows(ss, start) {
+  const sh = ss.getSheetByName('Payslips');
+  if (!sh) return [];
+  return sh.getDataRange().getValues().slice(1).filter(function(r){
+    return r[6] === 'Closed' && (!start || hrDay(r[0]) === start);
+  });
+}
+function hrClosedCutoffs(ss) {
+  const map = {};
+  hrPayslipRows(ss).forEach(function(r){
+    map[hrDay(r[0])] = { by: String(r[7]||''),
+      at: r[8] instanceof Date ? Utilities.formatDate(r[8], HR_TZ, 'yyyy-MM-dd HH:mm') : String(r[8]||'') };
+  });
+  return map;
+}
+function hrIsClosedDate(ss, date) {
+  const d = hrDay(date);
+  return !!(d && hrClosedCutoffs(ss)[hrCutoffOf(d).start]);
+}
+function hrFirstOpenDate(ss, date) {
+  const closed = hrClosedCutoffs(ss);
+  let d = date;
+  while (closed[hrCutoffOf(d).start]) d = hrAddDays(hrCutoffOf(d).end, 1);
+  return d;
+}
+function hrMarkPaid(ss, advIds, rmbIds, start) {
+  // Cash Advances: I/J = Deducted Cutoff, Settled · Reimbursements: L/M = Paid Cutoff, Paid
+  [['Cash Advances', advIds, 9], ['Reimbursements', rmbIds, 12]].forEach(function(t){
+    const sh = ss.getSheetByName(t[0]);
+    if (!sh || !t[1].length) return;
+    sh.getDataRange().getValues().forEach(function(r, i){
+      if (i && t[1].indexOf(String(r[0])) >= 0)
+        sh.getRange(i+1, t[2], 1, 2).setValues([[start, start ? 'YES' : '']]);
+    });
+  });
+}
+function hrStamp(v) {
+  return v instanceof Date ? Utilities.formatDate(v, HR_TZ, 'yyyy-MM-dd HH:mm:ss') : String(v||'');
+}
+// Oldest closed payslip with pay that this person has not confirmed (last year)
+function hrUnconfirmed(ss, userLower) {
+  const waiting = {};
+  hrPayslipRows(ss).forEach(function(r){
+    if (String(r[2]).trim().toLowerCase() !== userLower) return;
+    if (Number(r[3]) > 0 && !r[14]) waiting[hrDay(r[0])] = String(r[1]);
+  });
+  for (let back = 24; back >= 1; back--) {
+    const start = hrCutoffRange(-back).startDate;
+    if (waiting[start]) return { offset: -back, label: waiting[start] };
+  }
+  return null;
+}
+function hrFrozenMine(ss, range, userLower, live) {
+  const row = hrPayslipRows(ss, range.startDate).filter(function(r){
+    return String(r[2]).trim().toLowerCase() === userLower; })[0];
+  // Point the employee at a saved payslip they have not confirmed yet
+  const toConfirm = hrUnconfirmed(ss, userLower);
+  if (!row) { live.toConfirm = toConfirm; return live; }
+  const saved = JSON.parse(row[4]);
+  saved.toConfirm = toConfirm;
+  saved.received = hrStamp(row[14]);
+  saved.closed = hrClosedCutoffs(ss)[range.startDate];
+  saved.offset = live.offset; saved.leavePolicy = live.leavePolicy;
+  return saved;
+}
+function hrFrozenSummary(ss, range, live) {
+  live.ended = range.endDate < hrToday();
+  live.requestDeadline = hrRequestDeadline(range.endDate);
+  live.today = hrToday();
+  const rows = hrPayslipRows(ss, range.startDate);
+  if (!rows.length) return live;
+  const emps = rows.map(function(r){
+    const e = JSON.parse(r[5]); e.received = hrStamp(r[14]); return e; });
+  const sum = function(k){ return Math.round(emps.reduce(function(a,e){ return a + (Number(e[k])||0); }, 0)*100)/100; };
+  live.employees = emps; live.headcount = emps.length; live.flagged = 0;
+  live.totalPayroll = sum('expected'); live.totalAdvances = sum('cashAdvance');
+  live.totalDeductions = sum('totalDeduction');
+  live.closed = hrClosedCutoffs(ss)[range.startDate];
+  return live;
+}
+
+const HR_HOLIDAY_TYPES = ['Regular','Special Non-Working','Special Working'];
+// Percent of the daily rate. Defaults follow the standard DOLE rates.
+const HR_PAY_DEFAULTS = { regWorked:200, regRest:260, regUnworked:100,
+  snwWorked:130, snwRest:150, swWorked:100, swRest:130, ordRest:130, smallRetailExempt:'NO' };
+// [date, name, type]  0 Regular · 1 Special Non-Working · 2 Special Working
+// 2026: Proclamation 1006 · 2027: Proclamation 1427. Eid dates are proclaimed
+// separately — add them on the calendar when announced.
+const HR_PRESET_HOLIDAYS = {
+  '2026': [
+    ['2026-01-01',"New Year's Day",0],['2026-02-17','Chinese New Year',1],
+    ['2026-02-25','EDSA People Power Anniversary',2],['2026-04-02','Maundy Thursday',0],
+    ['2026-04-03','Good Friday',0],['2026-04-04','Black Saturday',1],
+    ['2026-04-09','Araw ng Kagitingan',0],['2026-05-01','Labor Day',0],
+    ['2026-06-12','Independence Day',0],['2026-08-21','Ninoy Aquino Day',1],
+    ['2026-08-31','National Heroes Day',0],['2026-11-01',"All Saints' Day",1],
+    ['2026-11-02',"All Souls' Day",1],['2026-11-30','Bonifacio Day',0],
+    ['2026-12-08','Immaculate Conception',1],['2026-12-24','Christmas Eve',1],
+    ['2026-12-25','Christmas Day',0],['2026-12-30','Rizal Day',0],
+    ['2026-12-31','Last Day of the Year',1]],
+  '2027': [
+    ['2027-01-01',"New Year's Day",0],['2027-02-06','Chinese New Year',1],
+    ['2027-02-25','EDSA People Power Anniversary',2],['2027-03-25','Maundy Thursday',0],
+    ['2027-03-26','Good Friday',0],['2027-03-27','Black Saturday',1],
+    ['2027-04-09','Araw ng Kagitingan',0],['2027-05-01','Labor Day',0],
+    ['2027-06-12','Independence Day',0],['2027-08-21','Ninoy Aquino Day',1],
+    ['2027-08-30','National Heroes Day',0],['2027-11-01',"All Saints' Day",1],
+    ['2027-11-02',"All Souls' Day",1],['2027-11-30','Bonifacio Day',0],
+    ['2027-12-08','Immaculate Conception',1],['2027-12-24','Christmas Eve',1],
+    ['2027-12-25','Christmas Day',0],['2027-12-30','Rizal Day',0],
+    ['2027-12-31','Last Day of the Year',1]]
+};
+
+function hrHolidays(ss) {
+  const sh = ss.getSheetByName('Holidays');
+  if (!sh) return [];
+  return sh.getDataRange().getValues().slice(1).filter(function(r){ return r[0]; })
+    .map(function(r){ return { date: hrDay(r[0]), name: String(r[1]||''), type: String(r[2]||'') }; })
+    .sort(function(a,b){ return a.date < b.date ? -1 : 1; });
+}
+function hrPayRules(ss) {
+  const out = Object.assign({}, HR_PAY_DEFAULTS);
+  const sh = ss.getSheetByName('Pay Rules');
+  if (sh) sh.getDataRange().getValues().slice(1).forEach(function(r){
+    if (r[0] in out && r[1] !== '') out[r[0]] = r[0] === 'smallRetailExempt' ? String(r[1]) : Number(r[1]);
+  });
+  return out;
+}
+
+function hrAdvanceForCutoff(list, range, closed) {
   let total = 0, settled = 0, outstanding = 0;
   const items = [];
   (list || []).forEach(function(a){
@@ -5400,7 +6111,7 @@ function hrAdvanceForCutoff(list, range, isCurrent) {
         total += a.amount; settled += a.amount;
         items.push(hrLineItem(a, range, 'settled'));
       }
-    } else if (isCurrent) {
+    } else if (hrPayCutoffStart(a.requestedAt, closed) === range.startDate) {
       total += a.amount; outstanding += a.amount;
       items.push(hrLineItem(a, range, 'outstanding'));
     }
@@ -5478,7 +6189,7 @@ function hrReimbursements(ss) {
 
 // Same cutoff rule as advances, but it ADDS: an approved-unpaid reimbursement
 // lands on the current cutoff; once paid it stays on the cutoff it was paid in.
-function hrReimburseForCutoff(list, range, isCurrent) {
+function hrReimburseForCutoff(list, range, closed) {
   let total = 0, paid = 0, outstanding = 0;
   const items = [];
   (list || []).forEach(function(x){
@@ -5487,7 +6198,7 @@ function hrReimburseForCutoff(list, range, isCurrent) {
         total += x.amount; paid += x.amount;
         items.push(hrLineItem(x, range, 'paid'));
       }
-    } else if (isCurrent) {
+    } else if (hrPayCutoffStart(x.requestedAt, closed) === range.startDate) {
       total += x.amount; outstanding += x.amount;
       items.push(hrLineItem(x, range, 'outstanding'));
     }
@@ -5797,6 +6508,36 @@ function hrComputeDays(byDay, dailyRate, payType, cfg, adjustments) {
 //   DELIVERY — created on approval, cleared once goods arrive
 //   PAYMENT  — created on first receipt, updated on every later receipt
 // ══════════════════════════════════════════════════════════════════
+// Put stock back after deleting sales-log rows that had deducted it.
+// Stock is an append-only log where the last row per SKU is the on-hand figure,
+// so a restore is a new row at (current + returned qty) — the exact inverse of
+// how a warehouse-mode import writes (current − sold qty).
+function llRestoreWarehouseStock(ss, qtyBySku, note) {
+  const sh = ss.getSheetByName('Stock Counts - Distribution');
+  if (!sh) return 0;
+  const latest = {};
+  sh.getDataRange().getValues().slice(1)
+    .filter(function(r){ return r[0] && r[3]; })
+    .forEach(function(r){
+      latest[String(r[3]).trim()] = {
+        qty: Number(r[5]) || 0, name: String(r[4]||''),
+        unit: String(r[6]||'bag'), category: String(r[8]||'')
+      };
+    });
+  const now = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
+  const rows = [];
+  Object.keys(qtyBySku).forEach(function(sku){
+    const add = Number(qtyBySku[sku]) || 0;
+    if (!add) return;
+    if (!latest.hasOwnProperty(sku)) return;      // never counted — no baseline to adjust
+    const cur = latest[sku];
+    rows.push([ now, 'Sales log correction (' + (note||'') + ')', 'Warehouse',
+      sku, cur.name, cur.qty + add, cur.unit, 'DIST', cur.category ]);
+  });
+  if (rows.length) sh.getRange(sh.getLastRow()+1, 1, rows.length, 9).setValues(rows);
+  return rows.length;
+}
+
 function poCalTag(poNumber, kind) {
   return '[AEON:' + kind + ':' + String(poNumber).trim() + ']';
 }
@@ -5848,6 +6589,126 @@ function poClearCalEvent(poNumber, kind, aroundDate) {
     if (ev) { ev.deleteEvent(); return true; }
   } catch (e) {}
   return false;
+}
+
+// ══════════════════════════════════════════════════════════════════
+// ROUTE PLANNING — which clients a van visits today, in what order.
+// The load list already works out which van each invoice line goes on;
+// this turns that into a list of STOPS (one per dealer) that the admin
+// can order and the driver can work through.
+// ══════════════════════════════════════════════════════════════════
+
+// Dealers on a given van's load list for a date, with their totals.
+// Deliberately mirrors getLoadList's routing rule — Xero Division first,
+// then the dealer's Assigned Vehicle — so a stop can never disagree with
+// the load list it came from.
+function rpDealersForDay(ss, targetDate, vehicleId) {
+  const out = {};
+  const sh = ss.getSheetByName('Sales Log - Distribution');
+  if (!sh) return out;
+
+  const tz = Session.getScriptTimeZone();
+  function normDate(v){
+    if (v instanceof Date) return Utilities.formatDate(v, tz, 'yyyy-MM-dd');
+    const s = String(v||'').trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0,10);
+    const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (m) return m[3]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[1]).slice(-2);
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? s : Utilities.formatDate(d, tz, 'yyyy-MM-dd');
+  }
+
+  // Dealer → assigned vehicle (same source the load list uses)
+  const dealerVehicle = {};
+  const dirSheet = ss.getSheetByName('Dealer Directory');
+  if (dirSheet) {
+    dirSheet.getDataRange().getValues().slice(1).forEach(function(r){
+      const name = String(r[1]||'').trim().toLowerCase();
+      if (name) dealerVehicle[name] = String(r[17]||'').trim();
+    });
+  }
+  const vSheet = ss.getSheetByName('Delivery Vehicles');
+  const vehicles = vSheet
+    ? vSheet.getDataRange().getValues().slice(1)
+        .filter(function(r){ return r[0] && String(r[2]||'YES').toUpperCase() !== 'NO'; })
+        .map(function(r){ return { id:String(r[0]).trim(), xeroDivision:String(r[3]||'').trim() }; })
+    : [];
+  function divisionToVehicle(div){
+    const dl = String(div||'').trim().toLowerCase();
+    if (!dl) return '';
+    for (var i=0;i<vehicles.length;i++)
+      if (vehicles[i].xeroDivision && vehicles[i].xeroDivision.toLowerCase() === dl) return vehicles[i].id;
+    for (var j=0;j<vehicles.length;j++)
+      if (dl.indexOf(vehicles[j].id.toLowerCase()) >= 0) return vehicles[j].id;
+    return '';
+  }
+
+  sh.getDataRange().getValues().slice(1).forEach(function(r){
+    if (!r[0]) return;
+    if (normDate(r[1]) !== targetDate) return;
+    const qty = Number(r[6]) || 0;
+    if (!qty) return;
+    const dealer = String(r[3]||'').trim();
+    if (!dealer) return;
+    const veh = divisionToVehicle(String(r[15]||'')) || dealerVehicle[dealer.toLowerCase()] || '';
+    if (String(vehicleId||'') && veh !== vehicleId) return;
+    const key = dealer.toLowerCase();
+    if (!out[key]) out[key] = { dealer: dealer, bags: 0, invoices: {}, vehicle: veh };
+    out[key].bags += qty;
+    out[key].invoices[String(r[0]).trim()] = true;
+  });
+  return out;
+}
+
+// Contact details for the stop card, from the Dealer Directory
+function rpDealerInfo(ss) {
+  const map = {};
+  const sh = ss.getSheetByName('Dealer Directory');
+  if (!sh) return map;
+  sh.getDataRange().getValues().slice(1).forEach(function(r){
+    const name = String(r[1]||'').trim();
+    if (!name) return;
+    map[name.toLowerCase()] = {
+      owner:   String(r[2]||'').trim(),
+      phone:   String(r[3]||'').trim() || String(r[4]||'').trim(),
+      area:    String(r[5]||'').trim(),
+      address: String(r[6]||'').trim(),
+      lat:     Number(r[9])  || null,
+      lng:     Number(r[10]) || null
+    };
+  });
+  return map;
+}
+
+const RP_HEADERS = ['Date','Vehicle','Sequence','Dealer','Added At',
+                    'Status','Delivered At','Delivered By'];
+
+// Typed text starting with = + - @ would be run by Sheets as a formula
+function hrSheetText(v) {
+  const s = String(v == null ? '' : v).trim();
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
+// Reported problems, newest first. Open ones are never cut off by the limit.
+function hrReports(ss, onlyUserLower) {
+  const sh = ss.getSheetByName('HR Reports');
+  if (!sh) return [];
+  const stamp = function(v, f){
+    return v instanceof Date ? Utilities.formatDate(v, HR_TZ, f) : String(v||'');
+  };
+  const all = [];
+  sh.getDataRange().getValues().slice(1).forEach(function(r){
+    if (!r[0]) return;
+    if (onlyUserLower && String(r[2]||'').trim().toLowerCase() !== onlyUserLower) return;
+    all.push({ reportId:String(r[0]), createdAt:stamp(r[1],'yyyy-MM-dd HH:mm:ss'),
+      employee:String(r[2]||''), filedBy:String(r[3]||''),
+      workDate:stamp(r[4],'yyyy-MM-dd').slice(0,10), category:String(r[5]||'Other'),
+      message:String(r[6]||''), status:String(r[7]||'Open'), reply:String(r[8]||''),
+      repliedBy:String(r[9]||''), repliedAt:stamp(r[10],'yyyy-MM-dd HH:mm:ss') });
+  });
+  all.reverse();
+  const open = all.filter(function(x){ return x.status === 'Open'; });
+  return open.concat(all.filter(function(x){ return x.status !== 'Open'; }).slice(0,50));
 }
 
 function getOrCreateSheet(ss, name, headers) {

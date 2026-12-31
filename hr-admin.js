@@ -44,8 +44,9 @@ async function _hraLoad(){
         .catch(function(){ return { status:'error' }; })
     ]);
     _hraReqs = (rq && rq.status==='ok')
-      ? { advances: rq.advances||[], leaves: rq.leaves||[], reimbursements: rq.reimbursements||[] }
-      : { advances: [], leaves: [], reimbursements: [] };
+      ? { advances: rq.advances||[], leaves: rq.leaves||[], reimbursements: rq.reimbursements||[],
+          reports: rq.reports||[] }
+      : { advances: [], leaves: [], reimbursements: [], reports: [] };
     if(r.status === 'ok'){ _hraData = r; _hraRender(); }
     else if(body) body.innerHTML = '<div class="hr-empty">'+(r.msg||'Could not load payroll.')+'</div>';
   }catch(e){
@@ -296,7 +297,8 @@ async function saveAddPay(){
       note: document.getElementById('apay-note').value.trim() });
     if(r.status==='ok'){
       closeAddPayModal();
-      showToast(type+' of '+_hraPeso(amt)+' added to '+r.employee+' ✓','success',4500);
+      showToast(type+' of '+_hraPeso(amt)+' added to '+r.employee+' ✓'
+        + (r.movedFrom ? ' — that cutoff is closed, so it moved to '+r.date : ''),'success',6000);
       await _hraLoad();
     } else { err.textContent = r.msg || 'Could not save.'; }
   }catch(e){ err.textContent = 'Network error: '+e.message; }
@@ -363,7 +365,8 @@ async function saveDeduct(){
       type: type, amount: amt, date: date, note: note });
     if(r.status==='ok'){
       closeDeductModal();
-      showToast(type+' of '+_hraPeso(amt)+' deducted from '+r.employee,'success',4500);
+      showToast(type+' of '+_hraPeso(amt)+' deducted from '+r.employee
+        + (r.movedFrom ? ' — that cutoff is closed, so it moved to '+r.date : ''),'success',6000);
       await _hraLoad();
     } else { err.textContent = r.msg || 'Could not save.'; }
   }catch(e){ err.textContent = 'Network error: '+e.message; }
@@ -403,6 +406,50 @@ async function releasePayAdj(adjustmentId, decision){
   }catch(e){ alert('Network error: '+e.message); }
 }
 
+// ── REPORTED PROBLEMS ────────────────────────────────────────────
+let _hraDrafts = {};    // half-typed replies survive a re-render
+
+function _hraRenderReports(){
+  const open = (_hraReqs.reports||[]).filter(function(x){ return x.status==='Open'; });
+  if(!open.length) return '';
+  let html = '<div class="hr-card"><div class="hr-card-title">🚩 Reported problems ('+open.length+')</div>'
+    + '<div class="hr-note" style="margin-top:0">Replying does not change pay. Correct the record first '
+    + '(Hold/Void, Add pay, Deduction, or the Attendance sheet), then answer.</div>';
+  open.forEach(function(x){
+    const id  = _hraEsc(x.reportId);
+    const age = _hraDaysSince(x.createdAt);
+    html += '<div class="hra-req">'
+      + '<div class="hra-req-head"><span class="hra-req-type">'+_hraEsc(x.category)+'</span></div>'
+      + '<div class="hra-req-by"><strong>'+_hraEsc(x.employee)+'</strong>'
+        + (x.workDate ? ' · about '+(typeof phDate==='function'?phDate(x.workDate):x.workDate) : '')
+        + ' · '+(age===0?'sent today':age===1?'1 day ago':age+' days ago')
+        + (x.filedBy && x.filedBy!==x.employee ? ' · filed by '+_hraEsc(x.filedBy) : '')+'</div>'
+      + '<div class="hra-req-reason">“'+_hraEsc(x.message)+'”</div>'
+      + '<textarea class="hra-reply" id="rep-'+id+'" rows="2" maxlength="500" placeholder="Your reply (required)" '
+        + 'oninput="_hraDrafts[\''+id+'\']=this.value">'+_hraEsc(_hraDrafts[x.reportId]||'')+'</textarea>'
+      + '<div class="mov-req-actions">'
+        + '<button class="mov-req-approve" onclick="replyReport(\''+id+'\',\'Fixed\')">✓ Fixed</button>'
+        + '<button class="mov-req-reject" onclick="replyReport(\''+id+'\',\'No change\')">No change</button>'
+      + '</div></div>';
+  });
+  return html + '</div>';
+}
+
+async function replyReport(reportId, outcome){
+  const box = document.getElementById('rep-'+reportId);
+  const reply = box ? box.value.trim() : '';
+  if(!reply){ showToast('Write a reply first','warning'); if(box) box.focus(); return; }
+  try{
+    const r = await api({ action:'replyHRReport', reportId: reportId, outcome: outcome,
+      reply: reply, role: currentUser.role, by: currentUser.username });
+    if(r.status==='ok'){
+      delete _hraDrafts[reportId];
+      showToast('Reply sent ✓','success',3500);
+      await _hraLoad();
+    } else alert('Error: '+(r.msg||'Could not send'));
+  }catch(e){ alert('Network error: '+e.message); }
+}
+
 // ── APPROVAL INBOX — cash advances & leave awaiting your decision ──
 function _hraRenderInbox(){
   const adv = _hraReqs.advances || [], lv = _hraReqs.leaves || [], rb = _hraReqs.reimbursements || [];
@@ -411,9 +458,10 @@ function _hraRenderInbox(){
   const pendR = rb.filter(function(x){ return x.status==='Pending'; });
   // Approved advances still waiting to be deducted from a payout
   const owing = adv.filter(function(a){ return a.status==='Approved' && !a.settled; });
-  if(!pendA.length && !pendL.length && !pendR.length && !owing.length) return '';
+  // Reported problems come first: someone thinks their record is wrong
+  let html = _hraRenderReports();
+  if(!pendA.length && !pendL.length && !pendR.length && !owing.length) return html;
 
-  let html = '';
   if(pendA.length || pendL.length || pendR.length){
     html += '<div class="hr-card">'
       + '<div class="hr-card-title">📨 Pending requests ('+(pendA.length+pendL.length+pendR.length)+')</div>';
@@ -428,7 +476,7 @@ function _hraRenderInbox(){
               ? ' · <a href="'+x.receipt+'" target="_blank" rel="noopener">view receipt</a>'
               : ' · <span style="color:#C0392B">no receipt attached</span>') + '</div>'
         + '<div class="hra-req-reason">“'+x.description+'”</div>'
-        + '<div class="hra-req-note">If approved, this is added to '+x.requestedBy+'’s pay this cutoff.</div>'
+        + '<div class="hra-req-note">If approved, this is added to '+x.requestedBy+'’s next payout.</div>'
         + '<div class="mov-req-actions">'
           + '<button class="mov-req-approve" onclick="resolveReimbursement(\''+x.requestId+'\',\'approve\')">✓ Approve</button>'
           + '<button class="mov-req-reject" onclick="resolveReimbursement(\''+x.requestId+'\',\'reject\')">✕ Reject</button>'
@@ -515,7 +563,7 @@ async function resolveHRRequest(requestId, decision){
 
 async function resolveReimbursement(requestId, decision){
   const msg = decision==='approve'
-    ? 'Approve this reimbursement?\n\nIt will be added to their pay for this cutoff.'
+    ? 'Approve this reimbursement?\n\nIt will be added to their next payout.'
     : 'Reject this reimbursement? Nothing will be paid.';
   if(!confirm(msg)) return;
   try{
@@ -839,8 +887,82 @@ function _hraSummaryCard(d){
     + (d.flagged > 0
         ? '<div class="hra-flag-note">⚠ '+d.flagged+' employee'+(d.flagged!==1?'s':'')
           +' need attention (missing time-out or no daily rate set).</div>' : '')
-    + '<div class="hr-note">Estimate for '+d.startDate+' to '+d.endDate+', based on time records so far.</div>'
+    + _hraCloseBlock(d)
     + '</div>';
+}
+
+// Close a finished cutoff into saved payslips, or reopen one
+function _hraCloseBlock(d){
+  const nice = x => (typeof phDate==='function' ? phDate(x) : x);
+  if(d.closed){
+    return '<div class="hr-closed">🔒 <strong>Closed</strong> by '+_hraEsc(d.closed.by)+' on '
+      + nice(d.closed.at.slice(0,10))+'. These are the saved payslips.</div>'
+      + _hraReceipts(d)
+      + '<button class="hra-close-btn reopen" onclick="reopenCutoff()">🔓 Reopen this cutoff</button>';
+  }
+  let html = '<div class="hr-note">Estimate for '+d.startDate+' to '+d.endDate+', based on time records so far.</div>';
+  if(d.ended){
+    html += '<div class="hr-note">Requests filed up to <strong>'+nice(d.requestDeadline)
+      + '</strong> are paid in this cutoff.</div>'
+      + '<button class="hra-close-btn" id="hra-close-btn" onclick="closeCutoff()">🔒 Close cutoff &amp; save payslips</button>';
+  }
+  return html;
+}
+
+// Who has confirmed receiving a saved payslip, and who has not
+function _hraReceipts(d){
+  const paid = (d.employees||[]).filter(e => e.expected > 0);
+  if(!paid.length) return '';
+  const waiting = paid.filter(e => !e.received);
+  const done    = paid.filter(e => e.received);
+  const row = (e, mark, note) => '<div class="hra-br-row"><span>'+mark+' '+_hraEsc(e.username)
+    + ' <span class="hra-it-state">'+note+'</span></span><span>'+_hraPeso(e.expected)+'</span></div>';
+  return '<div class="hra-br-title">Pay received: '+done.length+' of '+paid.length+'</div>'
+    + '<div class="hra-breakdown">'
+      + waiting.map(e => row(e, '⏳', 'not confirmed')).join('')
+      + done.map(e => row(e, '✅', typeof phDate==='function'?phDate(e.received.slice(0,10)):e.received)).join('')
+    + '</div>';
+}
+
+async function closeCutoff(){
+  const d = _hraData;
+  if(!d) return;
+  const t = _hraTotals(d.employees);
+  const waiting = [].concat(_hraReqs.advances||[], _hraReqs.reimbursements||[])
+    .filter(x => x.status==='Pending'
+      && String(x.requestedAt).slice(0,10) <= d.requestDeadline).length;
+  const warn = [];
+  if(d.today <= d.requestDeadline) warn.push('• The request deadline has not passed yet.');
+  if(waiting) warn.push('• '+waiting+' request(s) not yet approved or rejected. They will move to the next cutoff.');
+  if(t.incompleteDays) warn.push('• '+t.incompleteDays+' day(s) with no time-out.');
+  if(t.shortfall > 0) warn.push('• '+_hraPeso(t.shortfall)+' of deductions exceed pay. Closing marks them as taken; '
+    + 'that balance is NOT carried forward.');
+  if(!confirm('Close '+d.period+'?\n\nNet payroll: '+_hraPeso(t.expected)
+      + (warn.length ? '\n\n'+warn.join('\n') : '')
+      + '\n\nAdvances and reimbursements shown here will be marked settled.')) return;
+  const btn = document.getElementById('hra-close-btn');
+  btn.disabled = true; btn.textContent = 'Saving payslips…';
+  try{
+    const r = await api({ action:'closeCutoff', offset:_hraOffset, role:currentUser.role, by:currentUser.username });
+    if(r.status==='ok'){ showToast(r.payslips+' payslips saved ✓','success',4500); await _hraLoad(); return; }
+    alert('Error: '+(r.msg||'Could not close'));
+  }catch(e){ alert('Network error: '+e.message+'\n\nRefresh to check whether it closed.'); }
+  btn.disabled = false; btn.textContent = '🔒 Close cutoff & save payslips';
+}
+
+async function reopenCutoff(){
+  const got = (_hraData.employees||[]).filter(e => e.received).length;
+  const reason = prompt('Reopen '+_hraData.period+'?\n\n'
+    + (got ? got+' person(s) already confirmed receiving pay. After closing again they must confirm again.\n\n' : '')
+    + 'Pay will be calculated again using the CURRENT rates, allowance and records, so check any raise first. Why are you reopening it?');
+  if(reason === null) return;
+  if(!reason.trim()){ showToast('A reason is required','warning'); return; }
+  try{
+    const r = await api({ action:'reopenCutoff', offset:_hraOffset, reason:reason.trim(),
+      role:currentUser.role, by:currentUser.username });
+    if(r.status==='ok'){ showToast('Cutoff reopened','success',4000); await _hraLoad(); }
+    else alert('Error: '+(r.msg||'Could not reopen'));
+  }catch(e){ alert('Network error: '+e.message); }
 }
 
 function _hraRound(n){ return Math.round((Number(n)||0)*10)/10; }

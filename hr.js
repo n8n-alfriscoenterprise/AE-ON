@@ -51,8 +51,9 @@ async function _hrLoad(){
         .catch(function(){ return { status:'error' }; })
     ]);
     _hrReqs = (rq && rq.status==='ok')
-      ? { advances: rq.advances||[], leaves: rq.leaves||[], reimbursements: rq.reimbursements||[] }
-      : { advances: [], leaves: [], reimbursements: [] };
+      ? { advances: rq.advances||[], leaves: rq.leaves||[], reimbursements: rq.reimbursements||[],
+          reports: rq.reports||[] }
+      : { advances: [], leaves: [], reimbursements: [], reports: [] };
     if(r.status === 'ok'){ _hrPolicy = r.leavePolicy || null; _hrRender(r); }
     else if(content) content.innerHTML = '<div class="hr-empty">Could not load your HR record.</div>';
   }catch(e){
@@ -114,6 +115,18 @@ function _hrRender(d){
       + '<button class="hr-viewas-exit" onclick="openHR()">Back to mine</button></div>'
     : '';
 
+  if(d.closed){
+    html += '<div class="hr-closed">🔒 <strong>Final payslip</strong> — closed '
+      + (typeof phDate==='function'?phDate(d.closed.at.slice(0,10)):d.closed.at)
+      + '. It will not change unless Admin reopens it.</div>';
+    html += _hrReceiptBlock(d);
+  }
+  // Payslip waiting on a different cutoff from the one on screen
+  if(d.toConfirm && !_hrViewAs && d.toConfirm.offset !== _hrOffset){
+    html += '<button class="hr-recv-nudge" onclick="hrShiftPeriod('+(d.toConfirm.offset - _hrOffset)+')">'
+      + '💰 Confirm your pay for <strong>'+_hrEsc(d.toConfirm.label)+'</strong> ›</button>';
+  }
+
   // ── Attendance standing (hourly counts hours & full days instead of late/half) ──
   html += '<div class="hr-card">'
     + '<div class="hr-card-title">Attendance standing'
@@ -154,7 +167,7 @@ function _hrRender(d){
       + '</div>';
   } else {
     html += '<div class="hr-card">'
-      + '<div class="hr-card-title">Expected salary — estimate</div>'
+      + '<div class="hr-card-title">'+(d.closed?'Payslip':'Expected salary — estimate')+'</div>'
       + (hourly
         ? '<div class="hr-pay-row"><span>Hourly rate ('+_hrPeso(d.dailyRate)+' ÷ '+d.stdHours+'h)</span><span>'+_hrPeso(d.hourlyRate)+'</span></div>'
           + '<div class="hr-pay-row"><span>Hours worked ('+(d.hoursPaid||0)+'h × rate)</span><span>'+_hrPeso(d.gross)+'</span></div>'
@@ -194,14 +207,14 @@ function _hrRender(d){
               ? '<div class="hr-pay-row ded"><span>Cash advance'
                 + (d.advanceSettled > 0 && !d.advanceOutstanding ? ' <span style="font-size:10px;color:#888">(deducted)</span>' : '')
                 + '</span><span>− '+_hrPeso(d.cashAdvance)+'</span></div>' : ''))
-      + '<div class="hr-pay-total"><span>Expected pay</span><span>'+_hrPeso(d.expected)+'</span></div>'
+      + '<div class="hr-pay-total"><span>'+(d.closed?'Net pay':'Expected pay')+'</span><span>'+_hrPeso(d.expected)+'</span></div>'
       + (d.shortfall > 0
           ? '<div class="hr-note warn">Deductions this cutoff came to '+_hrPeso(d.shortfall)
             + ' more than your pay. Your pay shows as zero rather than a negative amount — '
             + 'please speak with Admin about the balance.</div>'
           : '')
-      + '<div class="hr-note">Estimate only, based on time records so far this cutoff ('+d.startDate+' to '+d.endDate+'). '
-      + 'Final pay is confirmed by Admin.</div>'
+      + (d.closed ? '' : '<div class="hr-note">Estimate only, based on time records so far this cutoff ('+d.startDate+' to '+d.endDate+'). '
+      + 'Final pay is confirmed by Admin.</div>')
       + '</div>';
   }
 
@@ -233,6 +246,7 @@ function _hrRender(d){
                   : '<button class="hr-adj-btn" onclick="openRespondModal(\''+adj.id+'\',\''
                       +String(adj.reason).replace(/'/g,"\\'").replace(/"/g,'&quot;')+'\')">✍ Answer this</button>')
               : '')
+          + '<button class="hr-report-link" onclick="openReportModal(\''+day.date+'\')">⚠ Report</button>'
           + '</td>'
         + (d.rateSet ? '<td class="r">'+_hrPeso(day.pay)+'</td>' : '')
         + '</tr>';
@@ -240,6 +254,9 @@ function _hrRender(d){
     html += '</tbody></table>';
   }
   html += '</div>';
+
+  // ── Problems I reported, and Admin's answers ──
+  html += _hrRenderReports();
 
   // ── Requests: actions + my own history ──
   html += _hrRenderRequests();
@@ -308,6 +325,103 @@ function _hrRenderRequests(){
   });
 
   return html + '</div>';
+}
+
+// ── "I RECEIVED MY PAY" ──────────────────────────────────────────
+let _hrPayslip = null;     // the closed payslip on screen
+
+function _hrReceiptBlock(d){
+  _hrPayslip = d;
+  if(d.received){
+    return '<div class="hr-closed">✅ Pay received — confirmed '
+      + (typeof phDate==='function'?phDate(d.received.slice(0,10)):d.received)+'.</div>';
+  }
+  if(!(d.expected > 0)) return '';
+  if(_hrViewAs) return '<div class="hr-note warn">Not yet confirmed by '+_hrEsc(_hrViewAs)+'.</div>';
+  return '<button class="hr-recv-btn" id="hr-recv-btn" onclick="confirmPayReceived()">✅ I received '
+    + _hrPeso(d.expected)+'</button>'
+    + '<button class="hr-recv-wrong" onclick="openReportModal(\'\');'
+    + 'document.getElementById(\'rpt-category\').value=\'Pay amount\'">Not what I got? Report it</button>';
+}
+
+async function confirmPayReceived(){
+  const d = _hrPayslip;
+  if(!d || _hrViewAs) return;
+  if(!confirm('Confirm you received '+_hrPeso(d.expected)+' for '+d.period+'?\n\nOnly confirm once you have the money.')) return;
+  const btn = document.getElementById('hr-recv-btn');
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try{
+    const r = await api({ action:'confirmPayReceived', username: currentUser.username,
+      by: currentUser.username, offset: _hrOffset, amount: d.expected });
+    if(r.status==='ok') showToast('Thank you — recorded ✓','success',4000);
+    else showToast(r.msg || 'Could not save', 'error', 5000);
+    await _hrLoad();
+  }catch(e){
+    showToast('Network error — not saved. Please try again.','error',5000);
+    btn.disabled = false; btn.textContent = '✅ I received '+_hrPeso(d.expected);
+  }
+}
+
+// ── REPORT A PROBLEM ─────────────────────────────────────────────
+function _hrRenderReports(){
+  // Admin's own request list carries everyone's, so narrow to this record
+  const who  = String(_hrSubject()).toLowerCase();
+  const mine = (_hrReqs.reports||[]).filter(function(x){
+    return String(x.employee).toLowerCase() === who;
+  });
+  let html = '<div class="hr-card">'
+    + '<div class="hr-card-title">Something wrong?</div>'
+    + '<button class="hr-report-btn" onclick="openReportModal(\'\')">⚠ Report a problem</button>';
+  if(!mine.length){
+    return html + '<div class="hr-note">Wrong time, missing day or a pay question? '
+      + 'Send it here and Admin’s answer shows up in this box.</div></div>';
+  }
+  const open = mine.filter(function(x){ return x.status==='Open'; });
+  const done = mine.filter(function(x){ return x.status!=='Open'; }).slice(0,6);
+  open.concat(done).forEach(function(x){
+    const cls = x.status==='Open' ? 'pend' : x.status==='Fixed' ? 'appr' : 'rej';
+    html += '<div class="hr-req-row"><div class="hr-req-main">'
+      + '<div class="hr-req-title">'+_hrEsc(x.category)
+        + (x.workDate ? ' · '+(typeof phDate==='function'?phDate(x.workDate):x.workDate) : '')+'</div>'
+      + '<div class="hr-req-meta">Sent '+(typeof phDate==='function'?phDate(x.createdAt.slice(0,10)):x.createdAt)+'</div>'
+      + '<div class="hr-req-reason">“'+_hrEsc(x.message)+'”</div>'
+      + (x.reply ? '<div class="hr-adj-reply">💬 '+_hrEsc(x.repliedBy||'Admin')+': '+_hrEsc(x.reply)+'</div>' : '')
+      + '</div><span class="hr-req-status '+cls+'">'+_hrEsc(x.status)+'</span></div>';
+  });
+  return html + '</div>';
+}
+
+function openReportModal(workDate){
+  document.getElementById('rpt-date').value = workDate || '';
+  document.getElementById('rpt-date').max = new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Manila'});
+  document.getElementById('rpt-category').value = workDate ? 'Wrong time in / out' : '';
+  document.getElementById('rpt-text').value = '';
+  document.getElementById('rpt-err').textContent = '';
+  document.getElementById('report-modal').style.display = 'flex';
+}
+function closeReportModal(){
+  document.getElementById('report-modal').style.display = 'none';
+}
+async function submitReport(){
+  const err = document.getElementById('rpt-err');
+  const btn = document.getElementById('rpt-save-btn');
+  err.textContent = '';
+  const category = document.getElementById('rpt-category').value;
+  const message  = document.getElementById('rpt-text').value.trim();
+  if(!category){ err.textContent = 'Pick what is wrong.'; return; }
+  if(!message){ err.textContent = 'Describe the problem.'; return; }
+  btn.disabled = true; btn.textContent = 'Sending…';
+  try{
+    const r = await api({ action:'submitHRReport', employee:_hrSubject(),
+      filedBy: currentUser.username, category: category, message: message,
+      workDate: document.getElementById('rpt-date').value });
+    if(r.status==='ok'){
+      closeReportModal();
+      showToast('Report sent to Admin ✓','success',4500);
+      await _hrLoad();
+    } else { err.textContent = r.msg || 'Could not send.'; }
+  }catch(e){ err.textContent = 'Network error: '+e.message; }
+  btn.disabled = false; btn.textContent = '📨 Send Report';
 }
 
 // ── ANSWER A HELD / VOIDED DAY ───────────────────────────────────
@@ -538,4 +652,156 @@ async function submitLeaveRequest(){
     } else { err.textContent = 'Error: ' + (r.msg||'Could not send'); }
   }catch(e){ err.textContent = 'Network error: ' + e.message; }
   btn.disabled = false; btn.textContent = '📨 Submit Request';
+}
+
+// ════════════════════════════════════════════════════════
+// WORK CALENDAR — holidays in red. Everyone can view; admin
+// taps a date to edit and sets the pay multipliers.
+// ════════════════════════════════════════════════════════
+let _cal = null;                 // { holidays, rules, defaults, presetYears }
+let _calMonth = '';              // yyyy-MM on screen
+let _calPick = '';               // date being edited
+const CAL_CLASS = { 'Regular':'reg', 'Special Non-Working':'snw', 'Special Working':'sw' };
+const CAL_MONTHS = ['January','February','March','April','May','June','July','August',
+  'September','October','November','December'];
+const CAL_RATES = [
+  ['regWorked','Regular holiday, worked'], ['regRest','Regular holiday on rest day, worked'],
+  ['regUnworked','Regular holiday, not worked'], ['snwWorked','Special non-working, worked'],
+  ['snwRest','Special non-working on rest day'], ['swWorked','Special working, worked'],
+  ['swRest','Special working on rest day'], ['ordRest','Ordinary rest day, worked']];
+
+function _calAdmin(){ return !!currentUser && currentUser.role === 'admin'; }
+
+async function openCalendar(){
+  _calMonth = new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Manila'}).slice(0,7);
+  _calPick = ''; _cal = null;
+  document.getElementById('cal-body').innerHTML = '<div class="hr-loading">Loading calendar…</div>';
+  document.getElementById('cal-modal').style.display = 'flex';
+  await _calLoad();
+}
+function closeCalendar(){ document.getElementById('cal-modal').style.display = 'none'; }
+
+async function _calLoad(){
+  try{
+    const r = await api({ action:'getCalendar' });
+    if(r.status !== 'ok') throw new Error(r.msg || 'Could not load');
+    _cal = r; _calRender();
+  }catch(e){
+    document.getElementById('cal-body').innerHTML =
+      '<div class="hr-empty">Could not load the calendar: '+_hrEsc(e.message)+'</div>';
+  }
+}
+
+function calShift(n){
+  const y = +_calMonth.slice(0,4), m = +_calMonth.slice(5,7) - 1 + n;
+  _calMonth = new Date(Date.UTC(y, m, 1)).toISOString().slice(0,7);
+  _calPick = ''; _calRender();
+}
+function calPick(date){
+  if(!_calAdmin()) return;
+  _calPick = date; _calRender();
+  const f = document.getElementById('cal-form');
+  if(f) f.scrollIntoView({block:'nearest'});
+}
+
+function _calRender(){
+  const y = +_calMonth.slice(0,4), m = +_calMonth.slice(5,7);
+  const first = new Date(Date.UTC(y, m-1, 1)).getUTCDay();
+  const days  = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const today = new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Manila'});
+  const map = {};
+  _cal.holidays.forEach(function(h){ map[h.date] = h; });
+
+  let html = '<div class="cal-nav"><button class="hr-per-btn" onclick="calShift(-1)">‹</button>'
+    + '<strong>'+CAL_MONTHS[m-1]+' '+y+'</strong>'
+    + '<button class="hr-per-btn" onclick="calShift(1)">›</button></div>'
+    + '<div class="cal-grid">'
+    + ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(function(d){ return '<div class="cal-dow">'+d+'</div>'; }).join('');
+  for(let i=0;i<first;i++) html += '<div></div>';
+  for(let d=1; d<=days; d++){
+    const date = _calMonth + '-' + ('0'+d).slice(-2);
+    const h = map[date];
+    html += '<button class="cal-day'+(h?' '+(CAL_CLASS[h.type]||'reg'):'')+(date===today?' today':'')
+      + (date===_calPick?' picked':'')+'"'+(h?' title="'+_hrEsc(h.name+' · '+h.type)+'"':'')
+      + ' onclick="calPick(\''+date+'\')">'+d+'</button>';
+  }
+  html += '</div><div class="cal-legend"><span class="cal-key reg"></span>Regular'
+    + '<span class="cal-key snw"></span>Special non-working<span class="cal-key sw"></span>Special working</div>';
+
+  const inMonth = _cal.holidays.filter(function(h){ return h.date.slice(0,7) === _calMonth; });
+  html += inMonth.length
+    ? inMonth.map(function(h){
+        return '<div class="cal-item" onclick="calPick(\''+h.date+'\')"><strong>'+(+h.date.slice(8))+'</strong>'
+          + '<span>'+_hrEsc(h.name)+'<br><small>'+_hrEsc(h.type)+'</small></span></div>';
+      }).join('')
+    : '<div class="hr-note">No holidays recorded this month.</div>';
+
+  if(_calAdmin()) html += _calAdminHtml(map, String(y));
+  html += '<div class="hr-note">Holidays are recorded here but <strong>not yet added to pay</strong>.</div>';
+  document.getElementById('cal-body').innerHTML = html;
+}
+
+function _calAdminHtml(map, year){
+  let html = '';
+  if(_calPick){
+    const h = map[_calPick];
+    html += '<div id="cal-form" class="cal-form"><strong>'
+      + (typeof phDate==='function'?phDate(_calPick):_calPick)+'</strong>'
+      + '<input class="epm-select" id="cal-name" maxlength="60" placeholder="Holiday name" value="'+_hrEsc(h?h.name:'')+'">'
+      + '<select class="epm-select" id="cal-type">'
+      + Object.keys(CAL_CLASS).map(function(t){
+          return '<option'+(h&&h.type===t?' selected':'')+'>'+t+'</option>'; }).join('')
+      + '</select><div class="epm-btns">'
+      + (h ? '<button class="epm-cancel" onclick="calDelete()">Remove</button>' : '')
+      + '<button class="epm-save" id="cal-save" onclick="calSave()">💾 Save holiday</button></div></div>';
+  } else {
+    html += '<div class="hr-note">Tap a date to add or change a holiday.</div>';
+  }
+  if(_cal.presetYears.indexOf(year) >= 0){
+    html += '<button class="cal-preset" onclick="calPreset(\''+year+'\')">⬇ Add the official '+year+' holidays</button>';
+  }
+  html += '<details class="cal-rates"><summary>Pay rates (% of daily rate)</summary>'
+    + CAL_RATES.map(function(r){
+        return '<label class="cal-rate"><span>'+r[1]+'</span><input type="number" min="0" max="500" id="rate-'+r[0]
+          + '" value="'+_cal.rules[r[0]]+'"></label>';
+      }).join('')
+    + '<label class="cal-rate"><span>Small retail exemption (under 10 workers).<br>'
+      + '<small>Leave off unless your accountant says you qualify.</small></span>'
+      + '<input type="checkbox" id="rate-exempt"'+(_cal.rules.smallRetailExempt==='YES'?' checked':'')+'></label>'
+    + '<button class="cal-preset" onclick="calSaveRates()">💾 Save pay rates</button></details>';
+  return html;
+}
+
+async function _calSend(body, done){
+  try{
+    const r = await api(Object.assign({ role: currentUser.role, by: currentUser.username }, body));
+    if(r.status !== 'ok'){ showToast(r.msg || 'Could not save','error',5000); return; }
+    showToast(typeof done === 'function' ? done(r) : done, 'success', 3500);
+    await _calLoad();
+  }catch(e){ showToast('Network error — not saved','error',5000); }
+}
+function calSave(){
+  const name = document.getElementById('cal-name').value.trim();
+  if(!name){ showToast('Name the holiday','warning'); return; }
+  _calSend({ action:'saveHoliday', date:_calPick, name:name,
+             type:document.getElementById('cal-type').value }, 'Holiday saved ✓');
+}
+function calDelete(){
+  if(!confirm('Remove this holiday?')) return;
+  _calSend({ action:'deleteHoliday', date:_calPick }, 'Holiday removed');
+}
+function calPreset(year){
+  _calSend({ action:'loadHolidayPreset', year:year },
+    function(r){ return r.added ? r.added+' holidays added ✓' : 'Already all there'; });
+}
+function calSaveRates(){
+  const rules = { smallRetailExempt: document.getElementById('rate-exempt').checked ? 'YES' : 'NO' };
+  let low = [];
+  CAL_RATES.forEach(function(r){
+    const raw = document.getElementById('rate-'+r[0]).value;
+    rules[r[0]] = raw === '' ? NaN : Number(raw);
+    if(rules[r[0]] < _cal.defaults[r[0]]) low.push('• '+r[1]+': '+raw+'% (standard '+_cal.defaults[r[0]]+'%)');
+  });
+  if(low.length && !confirm('These are BELOW the standard legal rates:\n\n'+low.join('\n')+'\n\nSave anyway?')) return;
+  _calSend({ action:'savePayRules', rules:rules }, 'Pay rates saved ✓');
 }

@@ -776,7 +776,9 @@ function _calRender(){
   const days  = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const today = new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Manila'});
   const map = {};
-  _cal.holidays.forEach(function(h){ map[h.date] = h; });
+  // Staff only see a limited company holiday if it includes them
+  const shown = _cal.holidays.filter(function(h){ return _calFor(h, _calWho || (_calAdmin() ? '' : currentUser.username)); });
+  shown.forEach(function(h){ map[h.date] = h; });
 
   let html = '<div class="cal-nav"><button class="hr-per-btn" onclick="calShift(-1)">‹</button>'
     + '<strong>'+CAL_MONTHS[m-1]+' '+y+'</strong>'
@@ -797,11 +799,13 @@ function _calRender(){
     + '<span class="cal-key snw"></span>Special non-working<span class="cal-key sw"></span>Special working<span class="cal-key co"></span>Company'
     + (_calWho ? '<span class="cal-key off"></span>Day off · dot = changed date' : '')+'</div>';
 
-  const inMonth = _cal.holidays.filter(function(h){ return h.date.slice(0,7) === _calMonth; });
+  const inMonth = shown.filter(function(h){ return h.date.slice(0,7) === _calMonth; });
   html += inMonth.length
     ? inMonth.map(function(h){
         return '<div class="cal-item"'+(_calWho?'':' onclick="calPick(\''+h.date+'\')"')+'><strong>'+(+h.date.slice(8))+'</strong>'
-          + '<span>'+_hrEsc(h.name)+'<br><small>'+_hrEsc(h.type)+'</small></span></div>';
+          + '<span>'+_hrEsc(h.name)+'<br><small>'+_hrEsc(h.type)
+          + (_calAdmin() && h.only && h.only.length ? ' · only '+_hrEsc(h.only.join(', ')) : '')
+          + '</small></span></div>';
       }).join('')
     : '<div class="hr-note">No holidays recorded this month.</div>';
 
@@ -851,6 +855,33 @@ function calRemoveCallIn(btn){
   _calSend({ action:'removeCallIn', date:btn.dataset.date, absent:btn.dataset.absent }, 'Call-in removed');
 }
 
+const CAL_COMPANY = 'Company Special Working Holiday';
+function _calFor(h, who){
+  if(!who || !h.only || !h.only.length) return true;
+  return h.only.some(function(n){ return n.toLowerCase() === String(who).toLowerCase(); });
+}
+function _calOnlyHtml(h){
+  const only = (h && h.only) || [];
+  const people = (typeof staff !== 'undefined' ? staff : []).filter(function(x){ return x.role !== 'admin'; })
+    .map(function(x){ return x.username; }).sort();
+  return '<div id="cal-only-box" style="display:'+(h && h.type === CAL_COMPANY ? 'block' : 'none')+'">'
+    + '<strong>Who gets this holiday?</strong>'
+    + '<div class="cal-only-tools"><button onclick="calOnlyAll(true)">Everyone</button>'
+    + '<button onclick="calOnlyAll(false)">Clear</button></div><div class="cal-wks">'
+    + people.map(function(n){
+        const on = !only.length || _calFor(h, n);
+        return '<label><input type="checkbox" class="cal-only" value="'+_hrEsc(n)+'"'+(on?' checked':'')+'>'
+          + _hrEsc(n)+'</label>'; }).join('')
+    + '</div></div>';
+}
+function calTypeChange(){
+  document.getElementById('cal-only-box').style.display =
+    document.getElementById('cal-type').value === CAL_COMPANY ? 'block' : 'none';
+}
+function calOnlyAll(on){
+  document.querySelectorAll('.cal-only').forEach(function(x){ x.checked = on; });
+}
+
 function _calWhoHtml(){
   if(!_calAdmin()) return '';
   const names = (typeof staff !== 'undefined' ? staff : []).map(function(x){ return x.username; }).sort();
@@ -879,10 +910,11 @@ function _calAdminHtml(map, year){
     html += '<div id="cal-form" class="cal-form"><strong>'
       + (typeof phDate==='function'?phDate(_calPick):_calPick)+'</strong>'
       + '<input class="epm-select" id="cal-name" maxlength="60" placeholder="Holiday name" value="'+_hrEsc(h?h.name:'')+'">'
-      + '<select class="epm-select" id="cal-type">'
+      + '<select class="epm-select" id="cal-type" onchange="calTypeChange()">'
       + Object.keys(CAL_CLASS).map(function(t){
           return '<option'+(h&&h.type===t?' selected':'')+'>'+t+'</option>'; }).join('')
-      + '</select><div class="epm-btns">'
+      + '</select>' + _calOnlyHtml(h)
+      + '<div class="epm-btns">'
       + (h ? '<button class="epm-cancel" onclick="calDelete()">Remove</button>' : '')
       + '<button class="epm-save" id="cal-save" onclick="calSave()">💾 Save holiday</button></div></div>'
       + _calCallInForm();
@@ -917,8 +949,16 @@ async function _calSend(body, done){
 function calSave(){
   const name = document.getElementById('cal-name').value.trim();
   if(!name){ showToast('Name the holiday','warning'); return; }
-  _calSend({ action:'saveHoliday', date:_calPick, name:name,
-             type:document.getElementById('cal-type').value }, 'Holiday saved ✓');
+  const type = document.getElementById('cal-type').value;
+  let only = [];
+  const boxes = Array.from(document.querySelectorAll('.cal-only'));
+  if(type === CAL_COMPANY && boxes.length){
+    const picked = boxes.filter(function(x){ return x.checked; }).map(function(x){ return x.value; });
+    if(!picked.length){ showToast('Tick at least one person','warning'); return; }
+    // All ticked is stored as "everyone", so new hires are included
+    if(picked.length < boxes.length) only = picked;
+  }
+  _calSend({ action:'saveHoliday', date:_calPick, name:name, type:type, only:only }, 'Holiday saved ✓');
 }
 function calDelete(){
   if(!confirm('Remove this holiday?')) return;

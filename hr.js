@@ -683,7 +683,8 @@ let _calMonth = '';              // yyyy-MM on screen
 let _calPick = '';               // date being edited
 let _calWho  = '';               // employee whose duty days are shown ('' = holidays)
 let _calDuty = null;             // { weekly, dates } for _calWho
-const CAL_CLASS = { 'Regular':'reg', 'Special Non-Working':'snw', 'Special Working':'sw' };
+const CAL_CLASS = { 'Regular':'reg', 'Special Non-Working':'snw', 'Special Working':'sw',
+  'Company Special Working Holiday':'co' };
 const CAL_MONTHS = ['January','February','March','April','May','June','July','August',
   'September','October','November','December'];
 const CAL_RATES = [
@@ -691,6 +692,7 @@ const CAL_RATES = [
   ['regUnworked','Regular holiday, not worked'], ['snwWorked','Special non-working, worked'],
   ['snwRest','Special non-working on rest day'], ['swWorked','Special working, worked'],
   ['swRest','Special working on rest day'], ['ordRest','Ordinary rest day, worked'],
+  ['compWorked','Company holiday, worked'], ['compRest','Company holiday on rest day, worked'],
   ['otOrdinary','Overtime, ordinary day'], ['otPremium','Overtime on holiday or rest day']];
 
 function _calAdmin(){ return !!currentUser && currentUser.role === 'admin'; }
@@ -792,7 +794,7 @@ function _calRender(){
       + ' onclick="calPick(\''+date+'\')">'+d+(off?'<small>OFF</small>':'')+'</button>';
   }
   html += '</div><div class="cal-legend"><span class="cal-key reg"></span>Regular'
-    + '<span class="cal-key snw"></span>Special non-working<span class="cal-key sw"></span>Special working'
+    + '<span class="cal-key snw"></span>Special non-working<span class="cal-key sw"></span>Special working<span class="cal-key co"></span>Company'
     + (_calWho ? '<span class="cal-key off"></span>Day off · dot = changed date' : '')+'</div>';
 
   const inMonth = _cal.holidays.filter(function(h){ return h.date.slice(0,7) === _calMonth; });

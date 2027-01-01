@@ -25,6 +25,27 @@ function doPost(e) {
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 
+    // ── SIGN IN, then every other request must carry a session ────────
+    if (data.action === 'login') return hrLogin(ss, data);
+    const me = hrSession(ss, data._session);
+    if (!me) return hrDenied('LOGIN', 'Please sign in again.');
+    const refused = hrGate(data, me);
+    if (refused) return err(refused);
+
+    if (data.action === 'resume') {
+      if (me.role !== 'admin' && !hrHasLocation(data))
+        return hrDenied('LOCATION', 'Turn on location to continue.');
+      return ok({ user: me });
+    }
+    if (data.action === 'logout') {
+      hrDropSessions(ss, function(r){ return r[0] === hrHex(data._session); });
+      return ok({});
+    }
+    if (data.action === 'checkPassword') {
+      return hrPasswordMatches(hrStoredPassword(ss, me.username), data.password)
+        ? ok({}) : err('Incorrect password.');
+    }
+
     // ── GET STAFF ──────────────────────────────────────────────────────
     if (data.action === 'getStaff') {
       let sheet = ss.getSheetByName('Staff');
@@ -43,35 +64,10 @@ function doPost(e) {
                          'YES','YES','YES', 0,'daily','', 0,'YES']);
       }
       const rows = sheet.getDataRange().getValues();
-      const staff = rows.slice(1).filter(r => r[0]).map(r => ({
-        username:          String(r[0]).trim(),
-        password:          String(r[1]).trim(),
-        role:              String(r[2]).trim(),
-        assignedUnit:      String(r[3] || 'All').trim(),
-        canCountDist:      String(r[4] || 'YES').toUpperCase() !== 'NO',
-        canCountRetail:    String(r[5] || 'YES').toUpperCase() !== 'NO',
-        canManagePODist:   String(r[6] || 'NO').toUpperCase()  === 'YES',
-        canManagePORetail: String(r[7] || 'NO').toUpperCase()  === 'YES',
-        canBackorderDist:  String(r[8] || 'YES').toUpperCase() !== 'NO',
-        canBackorderRetail:String(r[9] || 'NO').toUpperCase()  === 'YES',
-        canProduction:     String(r[10]|| 'NO').toUpperCase()  === 'YES',
-        canTransfer:       String(r[11]|| 'NO').toUpperCase()  === 'YES',
-        canViewProductList:String(r[12]|| 'YES').toUpperCase() !== 'NO',
-        canStockAdjust:    String(r[13]|| 'NO').toUpperCase()  === 'YES',
-        plView:            String(r[14]|| 'both').toLowerCase() || 'both',
-        canManageDealers:  String(r[15]|| 'NO').toUpperCase()  === 'YES',
-        canCreateInvoice:  String(r[16]|| 'NO').toUpperCase()  === 'YES',
-        canViewCountHistory: String(r[17]|| 'NO').toUpperCase() === 'YES',
-        canApprovePODist:    String(r[18]|| 'NO').toUpperCase() === 'YES',
-        canApprovePORetail:  String(r[19]|| 'NO').toUpperCase() === 'YES',
-        dailyRate:           Number(r[20]) || 0,  // U: basis for HR pay estimates
-        payType:             String(r[21]||'daily').toLowerCase()==='hourly' ? 'hourly' : 'daily', // V
-        schedule:            String(r[22]||'').trim(),  // W: Work Schedule name
-        allowance:           Number(r[23]) || 0,        // X: daily allowance
-        // Y: may correct the Sales Log — delete duplicated invoice lines and set
-        // a pull location on rows imported before location tracking existed.
-        canEditSalesLog:     String(r[24]|| 'NO').toUpperCase() === 'YES'
-      }));
+      const all = rows.slice(1).filter(r => r[0]).map(hrStaffRecord);
+      // Only admin sees pay and permissions of other people
+      const staff = me.role === 'admin' ? all : all.map(x => x.username === me.username ? x
+        : { username: x.username, role: x.role, assignedUnit: x.assignedUnit });
       return ok({ staff });
     }
 
@@ -87,9 +83,12 @@ function doPost(e) {
                          'CanProduction','CanTransfer','CanViewProductList','CanStockAdjust','PLView',
                          'CanManageDealers','CanCreateInvoice']);
       }
+      if (hrStaffPay(ss)[String(data.username||'').trim().toLowerCase()])
+        return err('Username already exists');
+      if (String(data.password||'').length < 6) return err('Password needs at least 6 characters');
       sheet.appendRow([
         data.username,                                              // A: Username
-        data.password,                                              // B: Password
+        hrScramble(data.password),                                  // B: Password
         data.role,                                                  // C: Role
         data.assignedUnit || 'All',                                 // D: AssignedUnit
         data.canCountDist      !== false ? 'YES' : 'NO',           // E: CanCountDist
@@ -109,7 +108,7 @@ function doPost(e) {
         data.canApprovePODist   ? 'YES' : 'NO',                    // S: CanApprovePODist
         data.canApprovePORetail ? 'YES' : 'NO',                    // T: CanApprovePORetail
         Number(data.dailyRate) || 0,                               // U: Daily Rate (HR)
-        String(data.payType||'daily').toLowerCase()==='hourly' ? 'hourly' : 'daily',  // V: Pay Type
+        hrPayType(data.payType),                                    // V: Pay Type
         String(data.schedule||'').trim(),                          // W: Work Schedule
         Number(data.allowance) || 0,                               // X: Daily Allowance
         data.canEditSalesLog    ? 'YES' : 'NO'                     // Y: CanEditSalesLog
@@ -131,6 +130,14 @@ function doPost(e) {
       let updated = false;
       for (let i = 1; i < rows.length; i++) {
         if (String(rows[i][0]).toLowerCase() === String(data.username).toLowerCase()) {
+          if (data.newPassword) {
+            if (String(data.newPassword).length < 6) return err('Password needs at least 6 characters');
+            sheet.getRange(i+1, 2).setValue(hrScramble(data.newPassword));
+            // A new password signs that person out everywhere
+            const gone = String(rows[i][0]).trim().toLowerCase();
+            if (gone !== me.username.toLowerCase())
+              hrDropSessions(ss, function(r){ return String(r[1]).toLowerCase() === gone; });
+          }
           sheet.getRange(i+1, 3).setValue(data.role);
           sheet.getRange(i+1, 4).setValue(data.assignedUnit || 'All');
           sheet.getRange(i+1, 5).setValue(data.canCountDist       !== false ? 'YES' : 'NO');
@@ -154,7 +161,7 @@ function doPost(e) {
           if (data.dailyRate !== undefined && data.dailyRate !== null && data.dailyRate !== '')
             sheet.getRange(i+1, 21).setValue(Number(data.dailyRate) || 0);
           if (data.payType !== undefined && data.payType !== null && data.payType !== '')
-            sheet.getRange(i+1, 22).setValue(String(data.payType).toLowerCase()==='hourly' ? 'hourly' : 'daily');
+            sheet.getRange(i+1, 22).setValue(hrPayType(data.payType));
           if (data.schedule !== undefined && data.schedule !== null)
             sheet.getRange(i+1, 23).setValue(String(data.schedule).trim());
           if (data.allowance !== undefined && data.allowance !== null && data.allowance !== '')
@@ -695,6 +702,8 @@ function doPost(e) {
 
       // ── POLICY ──────────────────────────────────────────────────────
       // Shared accounts have no individual entitlement — unpaid leave only.
+      if ((hrStaffPay(ss)[who.toLowerCase()]||{}).payType === 'temp')
+        return err('TEMP staff are on call and do not file leave');
       const allowed = hrLeaveTypesFor(who);
       if (allowed.indexOf(type) < 0) {
         return err(hrIsGenericAccount(who)
@@ -996,7 +1005,7 @@ function doPost(e) {
     // ── WORK CALENDAR: holidays and pay multipliers ───────────────────
     // Step 1 only records them; the pay engine does not use them yet.
     if (data.action === 'getCalendar') {
-      return ok({ holidays: hrHolidays(ss), rules: hrPayRules(ss),
+      return ok({ holidays: hrHolidays(ss), rules: hrPayRules(ss), callIns: hrCallIns(ss),
                   defaults: HR_PAY_DEFAULTS, presetYears: Object.keys(HR_PRESET_HOLIDAYS) });
     }
 
@@ -1117,6 +1126,30 @@ function doPost(e) {
       } finally { lock.releaseLock(); }
     }
 
+    // ── TEMP CALL-INS: who covered for whom ───────────────────────────
+    if (data.action === 'saveCallIn' || data.action === 'removeCallIn') {
+      if (String(data.role||'').toLowerCase() !== 'admin') return err('Admin only');
+      const date = String(data.date||'').trim();
+      const absent = String(data.absent||'').trim(), temp = String(data.temp||'').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !absent) return err('Pick the date and who is absent');
+      const lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+      try {
+        if (hrIsClosedDate(ss, date)) return err(HR_CLOSED_MSG);
+        const sh = getOrCreateSheet(ss, 'Call Ins', ['Date','Absent','Covered By','Recorded By']);
+        const rows = sh.getDataRange().getValues();
+        let at = 0;
+        for (let i = 1; i < rows.length; i++) {
+          if (hrDay(rows[i][0]) === date && String(rows[i][1]).toLowerCase() === absent.toLowerCase()) { at = i+1; break; }
+        }
+        if (data.action === 'removeCallIn') { if (at) sh.deleteRow(at); return ok({ removed: !!at }); }
+        const cover = hrStaffPay(ss)[temp.toLowerCase()];
+        if (!cover || cover.payType !== 'temp') return err('Pick a TEMP account');
+        sh.getRange(at || rows.length+1, 1, 1, 4).setValues([[date, absent, temp, String(data.by||'')]]);
+        return ok({ saved: date });
+      } finally { lock.releaseLock(); }
+    }
+
     // ── CLOSE A CUTOFF → saved payslips ───────────────────────────────
     if (data.action === 'closeCutoff') {
       if (String(data.role||'').toLowerCase() !== 'admin') return err('Admin only');
@@ -1129,7 +1162,8 @@ function doPost(e) {
         if (hrClosedCutoffs(ss)[range.startDate]) return err('That cutoff is already closed');
         // Same handlers the screens use, so a payslip can never disagree with them
         const ask = function(action, extra){
-          const body = Object.assign({ _token: data._token, action: action, offset: offset }, extra||{});
+          const body = Object.assign({ _token: data._token, _session: data._session,
+            action: action, offset: offset }, extra||{});
           const res  = JSON.parse(doPost({ postData:{ contents: JSON.stringify(body) } }).getContent());
           if (res.status !== 'ok') throw new Error(res.msg || (action + ' failed'));
           return res;
@@ -5926,7 +5960,7 @@ function hrStaffPay(ss) {
       username:  uname,
       role:      String(r[2]||'').trim(),
       dailyRate: Number(r[20]) || 0,
-      payType:   String(r[21]||'daily').toLowerCase() === 'hourly' ? 'hourly' : 'daily',
+      payType:   hrPayType(r[21]),
       schedule:  String(r[22]||'').trim(),   // W: assigned Work Schedule (blank = by role)
       allowance: Number(r[23]) || 0,         // X: daily allowance (drivers etc.)
       found:     true
@@ -6127,10 +6161,11 @@ function hrFrozenSummary(ss, range, live) {
   return live;
 }
 
-const HR_HOLIDAY_TYPES = ['Regular','Special Non-Working','Special Working'];
+const HR_HOLIDAY_TYPES = ['Regular','Special Non-Working','Special Working',
+  'Company Special Working Holiday'];
 // Percent of the daily rate. Defaults follow the standard DOLE rates.
 const HR_PAY_DEFAULTS = { regWorked:200, regRest:260, regUnworked:100,
-  snwWorked:130, snwRest:150, swWorked:100, swRest:130, ordRest:130, otOrdinary:125, otPremium:130,
+  snwWorked:130, snwRest:150, swWorked:100, swRest:130, ordRest:130, compWorked:130, compRest:150, otOrdinary:125, otPremium:130,
   smallRetailExempt:'NO', showUnpaidToStaff:'NO' };
 // [date, name, type]  0 Regular · 1 Special Non-Working · 2 Special Working
 // 2026: Proclamation 1006 · 2027: Proclamation 1427. Eid dates are proclaimed
@@ -6208,6 +6243,7 @@ function hrExtraContext(ss, range) {
   rows('OT Approvals').forEach(function(r){
     approved[String(r[0]).trim().toLowerCase() + '|' + hrDay(r[1])] = true; });
   return { range: range, holidays: holidays, rules: hrPayRules(ss), approved: approved,
+    callins: rows('Call Ins'),
     today: hrToday(),
     att: hrGroupAttendance(ss, hrAddDays(range.startDate, -14), range.endDate),
     leaves: rows('Leave Requests').filter(function(r){
@@ -6220,7 +6256,16 @@ function hrExtras(ss, ctx, userLower, dailyRate, payType, cfg, res) {
   const hours = cfg.dutyHours || HR_STD_HOURS, hourly = dailyRate / hours;
   const winEnd = cfg.officialStart + hours*3600;
   const r2 = function(n){ return Math.round(n*100)/100; };
+  const isTemp = payType === 'temp';
+  if (isTemp) res.days.forEach(function(day){
+    if (day.adjustment || !(day.pay > 0)) return;
+    const absent = ctx.callins.filter(function(r){
+      return String(r[2]).trim().toLowerCase() === userLower && hrDay(r[0]) === day.date;
+    }).map(function(r){ return r[1]; });
+    day.status = 'On call · ' + (absent.length ? 'covered for ' + absent.join(', ') : 'no call-in recorded');
+  });
   const isRest = function(d){
+    if (isTemp) return false;
     const one = duty.dates[d];
     if (one) return one === 'OFF';
     let off = [];
@@ -6236,11 +6281,13 @@ function hrExtras(ss, ctx, userLower, dailyRate, payType, cfg, res) {
     if (t === 'Regular')             return rest ? R.regRest : R.regWorked;
     if (t === 'Special Non-Working') return rest ? R.snwRest : R.snwWorked;
     if (t === 'Special Working')     return rest ? R.swRest  : R.swWorked;
+    if (t === 'Company Special Working Holiday') return rest ? R.compRest : R.compWorked;
     return rest ? R.ordRest : 100;
   };
   const name = function(d){
     const t = typeOf(d);
-    const base = t ? (t === 'Regular' ? 'Regular holiday' : t + ' day') : '';
+    const base = !t ? '' : t === 'Regular' ? 'Regular holiday'
+      : t === 'Company Special Working Holiday' ? 'Company holiday' : t + ' day';
     return isRest(d) ? (base ? base + ' on rest day' : 'Rest day') : base;
   };
 
@@ -6280,7 +6327,7 @@ function hrExtras(ss, ctx, userLower, dailyRate, payType, cfg, res) {
 
   // Unworked regular holidays: paid if present (or on paid leave) the workday before
   for (let d = ctx.range.startDate; d <= ctx.range.endDate && d < ctx.today; d = hrAddDays(d, 1)) {
-    if (typeOf(d) !== 'Regular' || byDay[d] || !(dailyRate > 0) || !R.regUnworked) continue;
+    if (isTemp || typeOf(d) !== 'Regular' || byDay[d] || !(dailyRate > 0) || !R.regUnworked) continue;
     let p = d, ok = false;
     for (let i = 0; i < 14; i++) {
       p = hrAddDays(p, -1);
@@ -6310,6 +6357,187 @@ function hrExtras(ss, ctx, userLower, dailyRate, payType, cfg, res) {
 
   return { holidayPay: r2(holidayPay), otPay: r2(otPay), otMinutes: otMin, extraLines: lines,
     otDays: otDays, unpaidMinutes: unpaid, showUnpaid: R.showUnpaidToStaff === 'YES' };
+}
+
+function hrStaffRecord(r) {
+  return {
+        username:          String(r[0]).trim(),
+        role:              String(r[2]).trim(),
+        assignedUnit:      String(r[3] || 'All').trim(),
+        canCountDist:      String(r[4] || 'YES').toUpperCase() !== 'NO',
+        canCountRetail:    String(r[5] || 'YES').toUpperCase() !== 'NO',
+        canManagePODist:   String(r[6] || 'NO').toUpperCase()  === 'YES',
+        canManagePORetail: String(r[7] || 'NO').toUpperCase()  === 'YES',
+        canBackorderDist:  String(r[8] || 'YES').toUpperCase() !== 'NO',
+        canBackorderRetail:String(r[9] || 'NO').toUpperCase()  === 'YES',
+        canProduction:     String(r[10]|| 'NO').toUpperCase()  === 'YES',
+        canTransfer:       String(r[11]|| 'NO').toUpperCase()  === 'YES',
+        canViewProductList:String(r[12]|| 'YES').toUpperCase() !== 'NO',
+        canStockAdjust:    String(r[13]|| 'NO').toUpperCase()  === 'YES',
+        plView:            String(r[14]|| 'both').toLowerCase() || 'both',
+        canManageDealers:  String(r[15]|| 'NO').toUpperCase()  === 'YES',
+        canCreateInvoice:  String(r[16]|| 'NO').toUpperCase()  === 'YES',
+        canViewCountHistory: String(r[17]|| 'NO').toUpperCase() === 'YES',
+        canApprovePODist:    String(r[18]|| 'NO').toUpperCase() === 'YES',
+        canApprovePORetail:  String(r[19]|| 'NO').toUpperCase() === 'YES',
+        dailyRate:           Number(r[20]) || 0,  // U: basis for HR pay estimates
+        payType:             hrPayType(r[21]), // V
+        schedule:            String(r[22]||'').trim(),  // W: Work Schedule name
+        allowance:           Number(r[23]) || 0,        // X: daily allowance
+        // Y: may correct the Sales Log — delete duplicated invoice lines and set
+        // a pull location on rows imported before location tracking existed.
+        canEditSalesLog:     String(r[24]|| 'NO').toUpperCase() === 'YES'
+  };
+}
+
+// ══ SIGN-IN AND SESSIONS ════════════════════════════════════════
+const HR_IDLE_MS = 8 * 3600 * 1000;          // signed out after 8 idle hours
+const HR_MAX_MS  = 7 * 24 * 3600 * 1000;     // and after 7 days regardless
+const HR_SESSION_HEADERS = ['Session','Username','Created','Last Seen','Device','Lat','Lng','Accuracy'];
+const HR_STAFF_ADMIN = ['addStaff','updateStaff','removeStaff','getHRSummary',
+  'saveOperatingHours','saveWorkSchedule'];
+const HR_NAME_FIELDS = ['addedBy','approvedBy','cancelledBy','createdBy','declinedBy','editedBy',
+  'filedBy','importedBy','markedBy','receivedBy','rejectedBy','resolvedBy','resubmittedBy',
+  'submittedBy','updatedBy','voidedBy'];
+// Sheets the app may append to directly. Never Staff, Sessions or payroll.
+const HR_OPEN_SHEETS = ['Stock Movements','Backorders','Backorders - Retail',
+  'Stock Counts - Distribution','Stock Counts - Retail'];
+
+function hrDenied(code, msg) {
+  return ContentService.createTextOutput(JSON.stringify({ status:'error', code:code, msg:msg }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+function hrHex(text) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(text), Utilities.Charset.UTF_8)
+    .map(function(b){ return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+}
+function hrScramble(password, salt) {
+  salt = salt || Utilities.getUuid().replace(/-/g,'').slice(0,16);
+  let h = String(password);
+  for (let i = 0; i < 200; i++) h = hrHex(salt + h);
+  return 'h1:' + salt + ':' + h;
+}
+// A value typed straight into the sheet still works, and is scrambled at next sign-in
+function hrPasswordMatches(stored, given) {
+  stored = String(stored||'').trim();
+  if (!stored || !given) return false;
+  if (stored.indexOf('h1:') !== 0) return stored === String(given);
+  return hrScramble(given, stored.split(':')[1]) === stored;
+}
+function hrStaffRows(ss) {
+  const sh = ss.getSheetByName('Staff');
+  return sh ? sh.getDataRange().getValues() : [];
+}
+function hrStoredPassword(ss, username) {
+  const u = String(username).toLowerCase();
+  const row = hrStaffRows(ss).slice(1).filter(function(r){
+    return String(r[0]).trim().toLowerCase() === u; })[0];
+  return row ? row[1] : '';
+}
+function hrHasLocation(d) {
+  return d.lat !== undefined && d.lat !== '' && d.lat !== null
+    && isFinite(Number(d.lat)) && isFinite(Number(d.lng)) && d.lng !== '' && d.lng !== null;
+}
+
+function hrLogin(ss, data) {
+  const typed = String(data.username||'').trim().toLowerCase();
+  if (!typed || !data.password) return err('Enter username and password.');
+  const cache = CacheService.getScriptCache(), key = 'fail_' + typed;
+  const fails = Number(cache.get(key)) || 0;
+  if (fails >= 5) return err('Too many attempts. Wait 5 minutes and try again.');
+
+  const rows = hrStaffRows(ss);
+  let at = 0;
+  for (let i = 1; i < rows.length; i++)
+    if (String(rows[i][0]).trim().toLowerCase() === typed) { at = i; break; }
+  if (!at || !hrPasswordMatches(rows[at][1], data.password)) {
+    cache.put(key, String(fails + 1), 300);
+    return err('Incorrect username or password.');
+  }
+  const user = hrStaffRecord(rows[at]);
+  user.role = user.role.toLowerCase();
+  if (user.role !== 'admin' && !hrHasLocation(data))
+    return hrDenied('LOCATION', 'Turn on location to sign in.');
+  cache.remove(key);
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    if (String(rows[at][1]).indexOf('h1:') !== 0)
+      ss.getSheetByName('Staff').getRange(at+1, 2).setValue(hrScramble(data.password));
+    const now = Date.now();
+    hrDropSessions(ss, function(r){ return now - Number(r[3]) > HR_IDLE_MS || now - Number(r[2]) > HR_MAX_MS; });
+    const token  = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g,'');
+    const device = String(data.device||'').slice(0,60);
+    const sh = getOrCreateSheet(ss, 'Sessions', HR_SESSION_HEADERS);
+    sh.appendRow([ hrHex(token), user.username, now, now, device,
+      data.lat||'', data.lng||'', data.accuracy||'' ]);
+    const log = getOrCreateSheet(ss, 'Login Log',
+      ['Time','Username','Device','New Device','Lat','Lng','Accuracy']);
+    const seen = log.getDataRange().getValues().some(function(r){
+      return String(r[1]) === user.username && String(r[2]) === device; });
+    log.appendRow([ Utilities.formatDate(new Date(), HR_TZ, 'yyyy-MM-dd HH:mm:ss'),
+      user.username, device, seen ? '' : 'NEW', data.lat||'', data.lng||'', data.accuracy||'' ]);
+    return ok({ session: token, user: user });
+  } finally { lock.releaseLock(); }
+}
+
+// The signed-in person for this request, or null
+function hrSession(ss, token) {
+  if (!token) return null;
+  const sh = ss.getSheetByName('Sessions');
+  if (!sh) return null;
+  const hash = hrHex(token), rows = sh.getDataRange().getValues(), now = Date.now();
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i][0] !== hash) continue;
+    if (now - Number(rows[i][3]) > HR_IDLE_MS || now - Number(rows[i][2]) > HR_MAX_MS) return null;
+    const name = String(rows[i][1]).toLowerCase();
+    const row = hrStaffRows(ss).slice(1).filter(function(r){
+      return String(r[0]).trim().toLowerCase() === name; })[0];
+    if (!row) return null;                      // account removed
+    if (now - Number(rows[i][3]) > 600000) sh.getRange(i+1, 4).setValue(now);
+    const user = hrStaffRecord(row);
+    user.role = user.role.toLowerCase();
+    return user;
+  }
+  return null;
+}
+function hrDropSessions(ss, test) {
+  const sh = ss.getSheetByName('Sessions');
+  if (!sh) return;
+  const rows = sh.getDataRange().getValues();
+  for (let i = rows.length - 1; i >= 1; i--) if (test(rows[i])) sh.deleteRow(i+1);
+}
+
+// Replace whatever the phone claimed about itself with who is really signed in
+function hrGate(data, me) {
+  const admin = me.role === 'admin';
+  if (!admin && HR_STAFF_ADMIN.indexOf(data.action) >= 0) return 'Admin only';
+  // addStaff / updateStaff use "role" for the person being edited
+  if (data.action !== 'addStaff' && data.action !== 'updateStaff'
+      && !(admin && data.role === 'staff')) data.role = me.role;
+  if (data.action !== 'login') data.by = me.username;
+  HR_NAME_FIELDS.forEach(function(f){ if (data[f]) data[f] = me.username; });
+  data.canEditSalesLog = me.canEditSalesLog;
+  if (!admin) {
+    ['username','requestedBy','employee'].forEach(function(f){ if (data[f] !== undefined) data[f] = me.username; });
+  }
+  if (!data.action) {
+    if (HR_OPEN_SHEETS.indexOf(data.sheet) < 0) return 'Not allowed';
+    (data.rows||[]).forEach(function(r){ r[1] = me.username; });   // column B = who submitted
+  }
+  return '';
+}
+
+function hrPayType(v) {
+  const t = String(v||'').trim().toLowerCase();
+  return (t === 'hourly' || t === 'temp') ? t : 'daily';
+}
+function hrCallIns(ss) {
+  const sh = ss.getSheetByName('Call Ins');
+  if (!sh) return [];
+  return sh.getDataRange().getValues().slice(1).filter(function(r){ return r[0]; })
+    .map(function(r){ return { date: hrDay(r[0]), absent: String(r[1]), temp: String(r[2]) }; });
 }
 
 function hrAdvanceForCutoff(list, range, closed) {
@@ -6571,6 +6799,15 @@ function hrComputeDays(byDay, dailyRate, payType, cfg, adjustments) {
   const days = Object.keys(byDay).sort().map(function(d){
     const rec  = byDay[d];
     const flag = String(rec.late||'');
+
+    // TEMP (on call): flat daily rate, no late / half-day / undertime
+    if (payType === 'temp') {
+      const came = !!rec.timeIn;
+      if (came) { daysWorked++; fullDays++; gross += dailyRate; }
+      return { date:rec.date, timeIn:rec.timeIn, timeOut:rec.timeOut,
+               status: came ? 'On call' : 'No time-in', hours:0, ot:0, deduction:0,
+               pay: came ? dailyRate : 0, incomplete: !came };
+    }
 
     if (payType === 'hourly') {
       if (!rec.timeIn) {

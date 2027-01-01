@@ -946,7 +946,7 @@ async function _calSend(body, done){
     await _calLoad();
   }catch(e){ showToast('Network error — not saved','error',5000); }
 }
-function calSave(){
+async function calSave(){
   const name = document.getElementById('cal-name').value.trim();
   if(!name){ showToast('Name the holiday','warning'); return; }
   const type = document.getElementById('cal-type').value;
@@ -958,7 +958,15 @@ function calSave(){
     // All ticked is stored as "everyone", so new hires are included
     if(picked.length < boxes.length) only = picked;
   }
-  _calSend({ action:'saveHoliday', date:_calPick, name:name, type:type, only:only }, 'Holiday saved ✓');
+  const date = _calPick;
+  await _calSend({ action:'saveHoliday', date:date, name:name, type:type, only:only }, 'Holiday saved ✓');
+  // An out-of-date server saves the holiday but drops the names, which would
+  // pay everyone. Check what was actually kept and say so loudly.
+  const kept = (_cal.holidays.filter(function(h){ return h.date === date; })[0]||{}).only || [];
+  if(only.length && kept.length !== only.length){
+    alert('Your selection was NOT saved, so this holiday applies to EVERYONE.\n\n'
+      + 'The Apps Script is out of date: paste the new alfrisco_apps_script.js and deploy a new version, then save again.');
+  }
 }
 function calDelete(){
   if(!confirm('Remove this holiday?')) return;

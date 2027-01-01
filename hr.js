@@ -8,6 +8,7 @@ let _hrOffset = 0;    // 0 = current cutoff, -1 = previous, …
 let _hrBusy   = false;
 let _hrReqs   = { advances: [], leaves: [], reimbursements: [] };
 let _hrPolicy = null;                          // leave rules for this account
+let _hrTemp   = false;    // on-call staff file no leave
 let _hrViewAs = null;   // admin viewing/acting on another employee's record
 
 // `asEmployee` lets an admin open someone else's record and act for them.
@@ -112,6 +113,7 @@ function _hrRender(d){
   if(!el) return;
 
   const hourly = d.payType === 'hourly';
+  _hrTemp = d.payType === 'temp';
 
   // Admin acting on someone else's record — make that unmistakable
   let html = _hrViewAs
@@ -162,6 +164,10 @@ function _hrRender(d){
         ? '<div class="hr-note">You’re paid for the hours you actually clock, so there’s no late penalty — '
           + 'pause any time you have no tasks and your paid time stops until you resume.</div>' : '')
     + '</div>';
+
+  if(_hrTemp){
+    html += '<div class="hr-note">On call: you are paid the full daily rate for each day you are called in and clock in.</div>';
+  }
 
   // ── Expected salary (only when a rate is on file) ──
   if(!d.rateSet){
@@ -291,7 +297,7 @@ function _hrRenderRequests(){
     + '<div class="hr-card-title">Requests</div>'
     + '<div class="hr-req-actions">'
       + '<button class="hr-req-btn adv" onclick="openCashAdvanceModal()">💵 Cash Advance</button>'
-      + '<button class="hr-req-btn lv" onclick="openLeaveModal()">🌴 Leave</button>'
+      + (_hrTemp ? '' : '<button class="hr-req-btn lv" onclick="openLeaveModal()">🌴 Leave</button>')
       + '<button class="hr-req-btn rmb" onclick="openReimburseModal()">🧾 Reimbursement</button>'
     + '</div>';
 
@@ -797,9 +803,50 @@ function _calRender(){
       }).join('')
     : '<div class="hr-note">No holidays recorded this month.</div>';
 
+  if(!_calWho) html += _calCallInList();
   if(_calAdmin()) html += _calWho ? _calDaysOffHtml() : _calAdminHtml(map, String(y));
   html += '<div class="hr-note">Pay follows these holidays and days off in any cutoff that is not closed.</div>';
   document.getElementById('cal-body').innerHTML = html;
+}
+
+// TEMP cover: admin sees every call-in, a TEMP sees their own
+function _calCallInList(){
+  const me = String(currentUser.username).toLowerCase();
+  const list = (_cal.callIns||[]).filter(function(x){
+    return x.date.slice(0,7) === _calMonth && (_calAdmin() || x.temp.toLowerCase() === me);
+  }).sort(function(a,b){ return a.date < b.date ? -1 : 1; });
+  if(!list.length) return '';
+  return '<div class="hr-card-title" style="margin-top:12px">TEMP call-ins</div>'
+    + list.map(function(x){
+        return '<div class="cal-item"><strong>'+(+x.date.slice(8))+'</strong><span>'+_hrEsc(x.temp)
+          + ' covers '+_hrEsc(x.absent)+'</span>'
+          + (_calAdmin() ? '<button class="cal-x" data-date="'+x.date+'" data-absent="'+_hrEsc(x.absent)
+              + '" onclick="calRemoveCallIn(this)" title="Remove">✕</button>' : '')+'</div>';
+      }).join('');
+}
+function _calCallInForm(){
+  const all = (typeof staff !== 'undefined' ? staff : []);
+  const opts = function(list){ return list.map(function(x){
+    return '<option>'+_hrEsc(x.username)+'</option>'; }).join(''); };
+  const temps = all.filter(function(x){ return x.payType === 'temp'; });
+  if(!temps.length){
+    return '<div class="hr-note">To call in cover, first give a staff account the pay type <strong>TEMP</strong>.</div>';
+  }
+  return '<div class="cal-form"><strong>Call in a TEMP for this date</strong>'
+    + '<select class="epm-select" id="cal-absent"><option value="">Who is absent?</option>'
+    + opts(all.filter(function(x){ return x.payType !== 'temp' && x.role !== 'admin'; }))+'</select>'
+    + '<select class="epm-select" id="cal-temp">'+opts(temps)+'</select>'
+    + '<button class="epm-save" onclick="calSaveCallIn()">📞 Record call-in</button></div>';
+}
+function calSaveCallIn(){
+  const absent = document.getElementById('cal-absent').value;
+  if(!absent){ showToast('Pick who is absent','warning'); return; }
+  _calSend({ action:'saveCallIn', date:_calPick, absent:absent,
+             temp:document.getElementById('cal-temp').value }, 'Call-in recorded ✓');
+}
+function calRemoveCallIn(btn){
+  if(!confirm('Remove this call-in?')) return;
+  _calSend({ action:'removeCallIn', date:btn.dataset.date, absent:btn.dataset.absent }, 'Call-in removed');
 }
 
 function _calWhoHtml(){
@@ -835,7 +882,8 @@ function _calAdminHtml(map, year){
           return '<option'+(h&&h.type===t?' selected':'')+'>'+t+'</option>'; }).join('')
       + '</select><div class="epm-btns">'
       + (h ? '<button class="epm-cancel" onclick="calDelete()">Remove</button>' : '')
-      + '<button class="epm-save" id="cal-save" onclick="calSave()">💾 Save holiday</button></div></div>';
+      + '<button class="epm-save" id="cal-save" onclick="calSave()">💾 Save holiday</button></div></div>'
+      + _calCallInForm();
   } else {
     html += '<div class="hr-note">Tap a date to add or change a holiday.</div>';
   }

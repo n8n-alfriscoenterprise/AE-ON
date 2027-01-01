@@ -1,4 +1,4 @@
-﻿// ── STATE ──
+// ── STATE ──
 let currentUser=null, isReturnMode=false, currentTab='dist', currentCat='All';
 let quantities={}, staff=[], csskus={}, accessLog=[];
 let driverManifest=[], driverCat='All';
@@ -77,12 +77,17 @@ function _startActivityWatcher(){
 async function api(payload){
   const secured = Object.assign({}, payload);
   if (typeof API_SECRET !== 'undefined' && API_SECRET) secured._token = API_SECRET;
+  const session = LS.get('alf_token');
+  if (session) secured._session = session;
   _touchActivity();
   try {
     const r = await fetch(WEBHOOK, {method:'POST', redirect:'follow', body:JSON.stringify(secured)});
     const text = await r.text();
     try {
-      return JSON.parse(text);
+      const parsed = JSON.parse(text);
+      // The server no longer accepts this sign-in: back to the login screen
+      if (parsed.code === 'LOGIN' && currentUser && typeof doLogout === 'function') doLogout();
+      return parsed;
     } catch(_) {
       console.error('Apps Script non-JSON response:', text.slice(0, 400));
       return {status:'error', msg:'Apps Script returned an unexpected response — re-deploy and try again.'};
@@ -93,7 +98,7 @@ async function api(payload){
       const tempNum = _queueOfflineInvoice(payload);
       return {status:'queued', invoiceNumber: tempNum};
     }
-    return {status:'error', msg:'Network error — check your internet connection.'};
+    return {status:'error', code:'NETWORK', msg:'Network error — check your internet connection.'};
   }
 }
 
@@ -121,6 +126,7 @@ async function syncOfflinePending() {
     delete clean._queuedAt;
     delete clean._tempNumber;
     if (typeof API_SECRET !== 'undefined' && API_SECRET) clean._token = API_SECRET;
+    clean._session = LS.get('alf_token') || '';
     try {
       const resp = await fetch(WEBHOOK, {method:'POST', redirect:'follow', body:JSON.stringify(clean)});
       const r    = JSON.parse(await resp.text());

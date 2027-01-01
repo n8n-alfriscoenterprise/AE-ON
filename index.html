@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -1452,6 +1452,7 @@ input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(10,92,70,.10)}
 .hra-ot small{color:#6b7a86}
 .hra-ot-btn{min-height:38px;padding:0 14px;border:1.5px solid #CE93D8;border-radius:9px;background:#fff;color:#4A148C;font-size:12px;font-weight:700;cursor:pointer}
 .hra-ot-btn.on{background:#0A5C46;border-color:#0A5C46;color:#fff}
+.cal-x{margin-left:auto;min-width:38px;min-height:38px;background:none;border:none;color:#C62828;font-weight:700;cursor:pointer}
 .hr-closed{background:#E6F4EF;border:1.5px solid #9FD3BE;color:#0A5C46;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.5;margin:10px 0}
 .hra-close-btn{width:100%;padding:12px;margin-top:8px;background:#4A148C;color:#fff;border:none;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer}
 .hra-close-btn.reopen{background:#fff;color:#8A3B00;border:1.5px solid #F0A96D}
@@ -3784,10 +3785,15 @@ button,.tnav,.logout-btn{max-width:100%}
           </select>
         </div>
         <div style="margin-top:10px">
+          <span class="edit-field-label">New password (leave blank to keep)</span>
+          <input class="edit-select" id="edit-new-password" type="password" autocomplete="new-password" placeholder="At least 6 characters">
+        </div>
+        <div style="margin-top:10px">
           <span class="edit-field-label">Pay Type</span>
           <select class="edit-select" id="edit-pay-type" onchange="onEditPayTypeChange()">
             <option value="daily">Daily — full rate, minus late / half-day deductions</option>
             <option value="hourly">Hourly — paid for actual duty hours (10h = 1 full day)</option>
+            <option value="temp">TEMP (on call) — flat daily rate for days worked</option>
           </select>
           <div id="edit-pay-type-note" style="font-size:10.5px;color:#777;margin-top:4px;line-height:1.5"></div>
         </div>

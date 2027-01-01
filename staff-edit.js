@@ -1,4 +1,4 @@
-﻿function updateFabVisibility(){
+function updateFabVisibility(){
   const fabDist = document.getElementById('fab-dist');
   const fabRetail = document.getElementById('fab-retail');
   if(!fabDist) return;
@@ -50,8 +50,10 @@ function openEditStaff(idx){
   document.getElementById('edit-unit').value = s.assignedUnit || 'Bajaj1';
   const rateEl = document.getElementById('edit-daily-rate');
   if(rateEl) rateEl.value = s.dailyRate ? Number(s.dailyRate) : '';
+  const pwBox = document.getElementById('edit-new-password');
+  if(pwBox) pwBox.value = '';
   const ptEl = document.getElementById('edit-pay-type');
-  if(ptEl) ptEl.value = (s.payType === 'hourly') ? 'hourly' : 'daily';
+  if(ptEl) ptEl.value = (s.payType === 'hourly' || s.payType === 'temp') ? s.payType : 'daily';
   const alwEl = document.getElementById('edit-allowance');
   if(alwEl) alwEl.value = s.allowance ? Number(s.allowance) : '';
   _populateScheduleSelect(s.schedule || '');
@@ -162,7 +164,9 @@ function onEditPayTypeChange(){
   const note = document.getElementById('edit-pay-type-note');
   const ptEl = document.getElementById('edit-pay-type');
   if(!note || !ptEl) return;
-  if(ptEl.value === 'hourly'){
+  if(ptEl.value === 'temp'){
+    note.textContent = 'On call: full daily rate for each day they clock in. No late or half-day deductions, no leave, no pay for days not worked.';
+  } else if(ptEl.value === 'hourly'){
     const rate = Number((document.getElementById('edit-daily-rate')||{}).value) || 0;
     note.innerHTML = 'Paid only for hours inside the duty window (official start → +10h). '
       + 'Late arrivals lose that time; working past the window is unpaid overtime.'
@@ -240,6 +244,15 @@ async function saveStaffEdit(){
       perms
     );
     if(rateRaw !== '') payload.dailyRate = Number(rateRaw);
+    const pwEl = document.getElementById('edit-new-password');
+    if(pwEl && pwEl.value){
+      if(pwEl.value.length < 6){
+        errEl.textContent = 'New password needs at least 6 characters.';
+        btn.disabled = false; btn.textContent = '💾 Save Changes';
+        return;
+      }
+      payload.newPassword = pwEl.value;
+    }
     const ptEl2 = document.getElementById('edit-pay-type');
     if(ptEl2) payload.payType = ptEl2.value;
     const schEl = document.getElementById('edit-schedule');

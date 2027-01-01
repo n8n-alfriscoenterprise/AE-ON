@@ -1,14 +1,15 @@
-﻿function openAdminModal(){
+function openAdminModal(){
   document.getElementById('admin-modal').style.display='flex';
   document.getElementById('admin-pass-input').value='';
   document.getElementById('admin-pass-err').textContent='';
   setTimeout(()=>document.getElementById('admin-pass-input').focus(),100);
 }
 function closeAdminModal(){document.getElementById('admin-modal').style.display='none';}
-function verifyAdmin(){
+async function verifyAdmin(){
   const p=document.getElementById('admin-pass-input').value;
-  if(currentUser.role==='admin'&&p===currentUser.password){closeAdminModal();showAdmin();}
-  else document.getElementById('admin-pass-err').textContent='Incorrect password.';
+  const r = currentUser.role==='admin' ? await api({action:'checkPassword', password:p}) : {status:'error'};
+  if(r.status==='ok'){closeAdminModal();showAdmin();}
+  else document.getElementById('admin-pass-err').textContent=r.msg||'Incorrect password.';
 }
 
 // ── ADMIN SCREEN ──
@@ -90,6 +91,7 @@ async function addStaff(){
   const canBoDist  =document.getElementById('new-can-bo-dist')   ?document.getElementById('new-can-bo-dist').checked   :true;
   const canBoRetail=document.getElementById('new-can-bo-retail') ?document.getElementById('new-can-bo-retail').checked :false;
   if(!u||!p){alert('Username and password are required.');return;}
+  if(p.length<6){alert('Password needs at least 6 characters.');return;}
   if(staff.find(s=>s.username.toLowerCase()===u.toLowerCase())){alert('Username already exists.');return;}
   try{
     const result=await api({action:'addStaff',username:u,password:p,role:r,assignedUnit:unit,
@@ -100,14 +102,13 @@ async function addStaff(){
       canBackorderDist:canBoDist,canBackorderRetail:canBoRetail,
       canViewCountHistory:canViewCH});
     if(result.status==='ok'){
-      staff.push({username:u,password:p,role:r,assignedUnit:unit,
+      staff.push({username:u,role:r,assignedUnit:unit,
         canCountDist:canDist,canCountRetail:canRetail,
         canManagePODist:canPODist,canManagePORetail:canPORetail,
         canViewProductList:canPL,canStockAdjust:canSA,
         canTransfer:canTrf,canProduction:canProd,
         canBackorderDist:canBoDist,canBackorderRetail:canBoRetail,
         canViewCountHistory:canViewCH});
-      LS.set('alf_staff_cache',staff);
       document.getElementById('new-username').value='';
       document.getElementById('new-password').value='';
       renderStaff();

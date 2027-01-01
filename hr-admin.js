@@ -629,7 +629,7 @@ function _hraRender(){
       + '<div class="hra-emp-head" onclick="toggleHRAEmployee(\''+e.username.replace(/'/g,"\\'")+'\')">'
         + '<div class="hra-emp-main">'
           + '<div class="hra-emp-name">'+e.username
-            + '<span class="hra-badge '+(hourly?'hourly':'daily')+'">'+(hourly?'HOURLY':'DAILY')+'</span>'
+            + '<span class="hra-badge '+(hourly?'hourly':'daily')+'">'+(hourly?'HOURLY':e.payType==='temp'?'TEMP':'DAILY')+'</span>'
             + (e.role ? '<span class="hra-role">'+e.role+'</span>' : '')
             + (e.scheduleStart ? '<span class="hra-role">'+e.scheduleStart+'–'+e.scheduleEnd+'</span>' : '')
           + '</div>'
